@@ -3,6 +3,8 @@ import { CategoryChart, TrendChart } from "@/components/charts";
 import { KpiCard } from "@/components/kpi-card";
 import { MonthSelect } from "@/components/month-select";
 import { ANALYSIS_PROVIDER } from "@/lib/analysis/generate";
+import { buildAnalysisInput } from "@/lib/analysis/input";
+import { keyFigures } from "@/lib/analysis/key-figures";
 import { requireSession } from "@/lib/auth/session";
 import { isUploadId } from "@/lib/data/types";
 import { monthLabel, rate, signed, yen } from "@/lib/format";
@@ -178,6 +180,7 @@ export default async function DashboardPage({ searchParams }: PageProps<"/">) {
           key={`${upload.id}-${data.month}`}
           uploadId={upload.id}
           month={data.month}
+          figures={keyFigures(buildAnalysisInput(data))}
           report={report}
           canGenerate={upload.userId === userId}
         />

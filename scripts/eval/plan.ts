@@ -226,6 +226,42 @@ export function checkConsistency(raw: string, input: AnalysisInput): Check[] {
   ];
 }
 
+/** 提案の簡易検査。商品名だけの提案や言い換えは見落とすため、採否は人が判断する。 */
+export function checkActions(raw: string, input: AnalysisInput): Check[] {
+  let actions: { priority: string; action: string }[] = [];
+  try {
+    const report = reportSchema.safeParse(JSON.parse(raw));
+    if (report.success) actions = report.data.actions;
+  } catch {
+    // 読み取れない応答は、下で不合格にする。
+  }
+  const top = input.売上構成比が最大のカテゴリ.カテゴリ;
+  const others = input.カテゴリ別売上.map((row) => row.カテゴリ).filter((name) => !top.includes(name));
+  const mentions = (text: string, names: string[]) => names.some((name) => text.includes(name));
+
+  const concentrates = actions.some(
+    ({ priority, action }) =>
+      priority === "high" &&
+      others.length > 0 &&
+      mentions(action, top) &&
+      !mentions(action, others) &&
+      !/他の?カテゴリ|ほかのカテゴリ|以外/.test(action) &&
+      /提案|訴求|メール|販促|広告|キャンペーン|クーポン|露出|拡販|特集/.test(action),
+  );
+  const promises = actions.some(({ action }) =>
+    /必ず|確実に|(?:向上|増加|改善|拡大|回復)(?:します|させます|する(?!か|よう|ため|こと)|が見込|が期待|につなが)/.test(
+      action,
+    ),
+  );
+  return [
+    {
+      name: "最優先の提案が、構成比が最大のカテゴリだけの販促になっていない",
+      passed: actions.length > 0 && !concentrates,
+    },
+    { name: "提案が効果を断定していない", passed: actions.length > 0 && !promises },
+  ];
+}
+
 /** 「+¥8,100」「8,100円」を同じ形にそろえる。 */
 const plain = (value: string) =>
   value.normalize("NFKC").replace(/[+\-,¥円]/g, "") + (/[¥円]/.test(value) ? "円" : "");

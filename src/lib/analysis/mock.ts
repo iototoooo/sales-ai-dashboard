@@ -22,6 +22,15 @@ export function generateMockReport(input: AnalysisInput): string {
     });
   }
 
+  // 最大カテゴリへの依存を強めないよう、提案は減少したカテゴリと組み合わせ販売を対象にする。
+  const others = input.カテゴリ別売上.filter((item) => item !== top);
+  const amount = (value: string) => Number(value.replace(/[^\d-]/g, ""));
+  const declined = input.カテゴリ別売上
+    .filter((item) => item.前月差.startsWith("-"))
+    .sort((a, b) => amount(a.前月差) - amount(b.前月差))[0];
+  const weak = declined ?? others.at(-1);
+  const partner = others.findLast((item) => amount(item.売上) > 0);
+
   return JSON.stringify({
     summary:
       `${input.対象月}の売上は${revenue.当月}` +
@@ -41,11 +50,15 @@ export function generateMockReport(input: AnalysisInput): string {
     actions: [
       {
         priority: "high",
-        action: `${top.カテゴリ}の購入者へ、${sku.商品名}を組み合わせた着こなし提案のメールを翌月上旬に配信する。`,
+        action: weak
+          ? `${weak.カテゴリ}の売上が${declined ? "前月から減少した" : "小さい"}要因を、商品別の販売状況から調べる。実行前に確認：在庫、価格、掲載状況の変更履歴。`
+          : `${top.カテゴリ}以外の売上がない理由を調べる。実行前に確認：取扱商品と、CSVの出力条件。`,
       },
       {
         priority: "medium",
-        action: `${last.カテゴリ}の商品ページを見直し、${top.カテゴリ}の商品ページに関連商品として掲載する。`,
+        action: partner
+          ? `${top.カテゴリ}の商品ページに${partner.カテゴリ}の商品を関連商品として掲載し、翌月の${partner.カテゴリ}の売上で結果を確かめる。実行前に確認：購入履歴と、組み合わせとして自然な商品か。`
+          : "商品別の売上と数量を確認し、翌月の販売計画を見直す。実行前に確認：在庫。",
       },
     ],
   });

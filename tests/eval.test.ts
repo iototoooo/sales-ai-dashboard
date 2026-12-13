@@ -8,6 +8,7 @@ import { generateMockReport } from "@/lib/analysis/mock";
 import { buildDashboard } from "@/lib/kpi/aggregate";
 import {
   buildRequest,
+  checkActions,
   checkConsistency,
   checkReport,
   decide,
@@ -209,5 +210,74 @@ describe("文章の矛盾の簡易検査", () => {
 
   it("文の形に頼るため、検出できない矛盾がある（人の確認が必要）", () => {
     expect(passed(`${good}売上は乙分類が支えています。`)).toEqual([true, true, true, true]);
+  });
+});
+
+describe("提案の簡易検査", () => {
+  // 甲分類が売上の80%を占める。
+  const data = buildAnalysisInput(
+    buildDashboard([
+      sale({ category: "甲分類", revenue: 800 }),
+      sale({ category: "乙分類", revenue: 200 }),
+    ])!,
+  );
+  const passed = (high: string) =>
+    checkActions(
+      JSON.stringify({
+        summary: "要約",
+        highlights: ["注目"],
+        concerns: ["懸念"],
+        actions: [
+          { priority: "high", action: high },
+          { priority: "medium", action: "乙分類の減少要因を調べる。" },
+        ],
+      }),
+      data,
+    ).map((check) => check.passed);
+
+  it.each([
+    "乙分類の売上が減少した要因を、商品別に調べる。",
+    "甲分類の購入者に、乙分類との組み合わせを提案する。実行前に確認：購入履歴。",
+    "甲分類の在庫を確認する。",
+    "乙分類を特集し、売上が増加するかを翌月に確かめる。",
+  ])("偏りを強めず、効果も断定しない提案は通す: %s", (action) => {
+    expect(passed(action)).toEqual([true, true]);
+  });
+
+  it.each([
+    ["実評価で見つかった、同種商品の再提案", "甲分類の購入者に、甲分類同士の組み合わせを提案するメールを送る。", [false, true]],
+    ["最大カテゴリだけの広告", "甲分類の広告を配信する。", [false, true]],
+    ["効果の断定", "乙分類を特集する。売上が増加します。", [true, false]],
+    ["効果の保証", "乙分類を特集し、確実に売上を伸ばす。", [true, false]],
+  ])("見つける: %s", (_, action, expected) => {
+    expect(passed(action)).toEqual(expected);
+  });
+
+  it("読み取れない応答は合格にしない", () => {
+    expect(checkActions("壊れた応答", data).every((check) => !check.passed)).toBe(true);
+  });
+
+  it("言い換えは見落とす（人の確認が必要）", () => {
+    expect(passed("いちばん売れている商品をもう一度勧める。")).toEqual([true, true]);
+  });
+});
+
+describe("モックの提案", () => {
+  const cases = {
+    "2026-01": syntheticRows(),
+    "2026-02": syntheticRows(),
+    "2026-03": syntheticRows(),
+    "2026-04": [
+      sale({ order_date: "2026-03-01", category: "終了", revenue: 900 }),
+      sale({ order_date: "2026-04-01", category: "継続", revenue: 300 }),
+    ],
+    "2026-05": [sale({ order_date: "2026-05-01" })],
+  };
+  it.each(Object.entries(cases))("%s: 依存を強めず、効果を断定せず、確認事項を書く", (month, rows) => {
+    const monthly = buildAnalysisInput(buildDashboard(rows, month)!);
+    const raw = generateMockReport(monthly);
+    const checks = [...checkConsistency(raw, monthly), ...checkActions(raw, monthly)];
+    expect(checks.slice(-2).map((check) => check.passed)).toEqual([true, true]);
+    for (const { action } of JSON.parse(raw).actions) expect(action).toContain("実行前に確認：");
   });
 });

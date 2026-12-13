@@ -2,18 +2,21 @@
 
 import { useState, useTransition } from "react";
 import { analyzeMonth } from "@/app/actions";
+import type { KeyFigures } from "@/lib/analysis/key-figures";
 import type { StoredReport } from "@/lib/data/types";
 
 type Props = {
   uploadId: string;
   month: string;
+  /** 集計値。AIの文章とは別に必ず表示する。 */
+  figures: KeyFigures;
   report: StoredReport | null;
   canGenerate: boolean;
 };
 
 const PRIORITY = { high: "優先度 高", medium: "優先度 中", low: "優先度 低" };
 
-export function AnalysisPanel({ uploadId, month, report, canGenerate }: Props) {
+export function AnalysisPanel({ uploadId, month, figures, report, canGenerate }: Props) {
   const [error, setError] = useState<string | null>(null);
   const [pending, startTransition] = useTransition();
 
@@ -31,7 +34,7 @@ export function AnalysisPanel({ uploadId, month, report, canGenerate }: Props) {
   return (
     <section className="card space-y-4">
       <div className="flex flex-wrap items-center justify-between gap-3">
-        <h3 className="card-title">AI分析コメント</h3>
+        <h3 className="card-title">AI分析コメント（{figures.month}）</h3>
         {report?.provider === "mock" && (
           <span className="rounded bg-amber-100 px-2 py-1 text-xs text-amber-900">
             モック表示（AI未接続・定型文）
@@ -43,6 +46,20 @@ export function AnalysisPanel({ uploadId, month, report, canGenerate }: Props) {
           </button>
         )}
       </div>
+      <dl
+        aria-label="集計値"
+        className="flex flex-wrap gap-x-8 gap-y-1 border-y border-slate-200 py-2 text-sm"
+      >
+        {figures.items.map((item) => (
+          <div key={item.label} className="flex items-baseline gap-2">
+            <dt className="text-slate-600">{item.label}</dt>
+            <dd>
+              <span className="font-semibold text-brand-navy">{item.value}</span>
+              {item.note && <span className="ml-1 text-xs text-slate-600">（{item.note}）</span>}
+            </dd>
+          </div>
+        ))}
+      </dl>
       {error && (
         <p role="alert" className="text-sm text-red-700">
           {error}
@@ -71,6 +88,9 @@ export function AnalysisPanel({ uploadId, month, report, canGenerate }: Props) {
               ))}
             </ul>
           </div>
+          <p className="text-xs text-slate-600">
+            上段の数値は売上データから計算した値です。文章と提案は、内容を人が確認してから社内報告に使ってください。
+          </p>
         </div>
       )}
     </section>

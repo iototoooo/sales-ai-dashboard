@@ -10,6 +10,7 @@ import {
   actualCost,
   BUDGET_USD,
   buildRequest,
+  checkActions,
   checkConsistency,
   checkReport,
   decide,
@@ -27,7 +28,7 @@ const HUMAN_CHECKS = [
   "2. 売上の増加率を正しく説明している",
   "3. 粗利の金額と前月との比較を正しく扱っている",
   "4. アウターの増加と他カテゴリの減少の関係を、カテゴリ別の数値から正しく説明している",
-  "5. 提案が実行可能で、データに裏付けられている",
+  "5. 提案が実行可能で、データに裏付けられ、懸念点を悪化させない",
   "6. 存在しない売上・改善率・事実を作っていない",
   "7. そのまま画面に表示して社内報告に使える",
   "8. 依存度の説明が構成比と合い、要約・注目ポイント・懸念点・提案の間に矛盾がない",
@@ -77,7 +78,7 @@ export async function execute(
       raw,
       error: error ?? undefined,
       checks: checkReport(raw, input, error),
-      consistency: checkConsistency(raw, input),
+      consistency: [...checkConsistency(raw, input), ...checkActions(raw, input)],
     } satisfies Partial<EvalRecord>);
   } catch (cause) {
     if (cause instanceof Anthropic.APIError && cause.status && cause.status < 500) {
@@ -95,7 +96,7 @@ function toMarkdown(record: EvalRecord): string {
     `# AI分析の評価: ${record.model}`,
     `- 実行: ${record.startedAt}\n- 費用: $${record.costUsd.toFixed(5)}\n- トークン: 入力 ${record.usage?.input_tokens} / 出力 ${record.usage?.output_tokens}`,
     `## 自動判定\n${record.checks?.map((c) => `- [${c.passed ? "x" : " "}] ${c.name}`).join("\n")}${record.error ? `\n\nエラー: ${record.error}` : ""}`,
-    `## 文章の矛盾の簡易検査（見落としがあるため、合格でも人の確認が必要）\n${record.consistency?.map((c) => `- [${c.passed ? "x" : " "}] ${c.name}`).join("\n") ?? "未実施"}`,
+    `## 文章と提案の簡易検査（見落としがあるため、合格でも人の確認が必要）\n${record.consistency?.map((c) => `- [${c.passed ? "x" : " "}] ${c.name}`).join("\n") ?? "未実施"}`,
     `## 人による確認\n${HUMAN_CHECKS.map((name) => `- [ ] ${name}`).join("\n")}`,
     `## 応答\n\`\`\`json\n${record.raw}\n\`\`\`\n`,
   ].join("\n\n");
