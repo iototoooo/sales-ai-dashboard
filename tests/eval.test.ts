@@ -1,0 +1,139 @@
+import { mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import Anthropic from "@anthropic-ai/sdk";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { buildAnalysisInput } from "@/lib/analysis/input";
+import { generateMockReport } from "@/lib/analysis/mock";
+import { buildDashboard } from "@/lib/kpi/aggregate";
+import { buildRequest, checkReport, decide, maxCost, type EvalRecord } from "../scripts/eval/plan";
+import { execute, loadRecords } from "../scripts/eval/run";
+import { syntheticRows } from "./helpers";
+
+// 通信はすべて偽の応答に置き換える。有料APIは呼ばない。
+const input = buildAnalysisInput(buildDashboard(syntheticRows())!);
+const request = buildRequest("claude-haiku-5-5", input);
+const goodText = generateMockReport(input);
+
+let directory: string;
+beforeEach(() => {
+  directory = mkdtempSync(path.join(tmpdir(), "eval-"));
+});
+afterEach(() => rmSync(directory, { recursive: true }));
+
+function fakeClient(respond: () => Promise<Response>) {
+  const fetch = vi.fn<(url: unknown, init?: RequestInit) => Promise<Response>>(respond);
+  return { fetch, client: new Anthropic({ apiKey: "dummy", maxRetries: 0, fetch }) };
+}
+const json = (body: unknown, status = 200) =>
+  new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
+const message = (text: string, stop_reason = "end_turn") => ({
+  type: "message",
+  role: "assistant",
+  content: [
+    { type: "thinking", thinking: "", signature: "x" },
+    { type: "text", text },
+  ],
+  stop_reason,
+  usage: { input_tokens: 2000, output_tokens: 1000 },
+});
+
+describe("実行と記録", () => {
+  it("1回だけ送信し、実費・判定・確認用ファイルを保存する", async () => {
+    const { client, fetch } = fakeClient(async () => json(message(goodText)));
+    const record = await execute(client, request, input, directory);
+    expect(fetch).toHaveBeenCalledTimes(1);
+    expect(record).toMatchObject({ status: "done", costUsd: 0.0007, raw: goodText });
+    expect(record.error).toBeUndefined();
+    expect(loadRecords(directory)).toEqual([JSON.parse(JSON.stringify(record))]);
+    expect(readdirSync(directory).some((name) => name.endsWith(".md"))).toBe(true);
+
+    const body = JSON.parse(String(fetch.mock.calls[0][1]?.body));
+    expect(body).toMatchObject({
+      model: "claude-haiku-5-5",
+      max_tokens: 8192,
+      output_config: { effort: "medium", format: { type: "json_schema" } },
+    });
+    expect(body.output_config.format.schema.required).toEqual([
+      "summary",
+      "highlights",
+      "concerns",
+      "actions",
+    ]);
+  });
+
+  it("出力が途中で切れたり拒否されたりした応答は、合格にしない", async () => {
+    const { client } = fakeClient(async () => json(message(goodText, "max_tokens")));
+    const record = await execute(client, request, input, directory);
+    expect(record.error).toContain("max_tokens");
+    expect(record.checks?.[0].passed).toBe(false);
+  });
+
+  it("APIに拒否されたら費用0で記録し、自動で再試行しない", async () => {
+    const { client, fetch } = fakeClient(async () => json({ error: { message: "bad" } }, 400));
+    expect(await execute(client, request, input, directory)).toMatchObject({
+      status: "rejected",
+      costUsd: 0,
+    });
+    expect(fetch).toHaveBeenCalledTimes(1);
+    expect(decide(request, loadRecords(directory), false).action).toBe("run");
+  });
+
+  it("結果が不明なときは上限額を計上し、次の実行を止める", async () => {
+    const { client } = fakeClient(async () => {
+      throw new TypeError("network");
+    });
+    const record = await execute(client, request, input, directory);
+    expect(record).toMatchObject({ status: "started", costUsd: maxCost(request) });
+    expect(decide(request, loadRecords(directory), false).action).toBe("stop");
+  });
+
+  it("APIキーを保存しない", async () => {
+    const { client } = fakeClient(async () => json(message(goodText)));
+    await execute(client, request, input, directory);
+    for (const name of readdirSync(directory)) {
+      expect(readFileSync(path.join(directory, name), "utf8")).not.toContain("dummy");
+    }
+  });
+});
+
+describe("再実行と予算", () => {
+  const done = (costUsd: number, key = "other"): EvalRecord => ({
+    key,
+    model: "claude-haiku-5-5",
+    startedAt: "",
+    status: "done",
+    costUsd,
+  });
+
+  it("同じ内容なら保存済みの結果を使い、--rerun のときだけ実行する", async () => {
+    const { client } = fakeClient(async () => json(message(goodText)));
+    await execute(client, request, input, directory);
+    const records = loadRecords(directory);
+    expect(decide(request, records, false).action).toBe("reuse");
+    expect(decide(request, records, true).action).toBe("run");
+  });
+
+  it("累計が予算を超える可能性があれば、--rerun でも止める", () => {
+    expect(decide(request, [done(0.0999)], true)).toMatchObject({ action: "stop" });
+    expect(decide(request, [done(0.05)], false)).toMatchObject({ action: "run" });
+  });
+
+  it("候補の2モデルを1回ずつ実行しても、上限額の合計が予算に収まる", () => {
+    const sonnet = buildRequest("claude-sonnet-5-5", input);
+    expect(maxCost(request) + maxCost(sonnet)).toBeLessThan(0.1);
+  });
+});
+
+describe("自動判定", () => {
+  const results = (text: string) => checkReport(text, input, null).map((check) => check.passed);
+
+  it("必要な数値とカテゴリに触れていれば合格にする", () => {
+    expect(results("売上は前月比+126.7%、粗利は+125.0%。食器が伸びた。")).toEqual([
+      true, true, true, true, true,
+    ]);
+  });
+  it("符号が逆、数値やカテゴリへの言及なしを見つける", () => {
+    expect(results("売上は前月比-126.7%。")).toEqual([true, false, true, false, false]);
+  });
+});

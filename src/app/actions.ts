@@ -9,7 +9,7 @@ import { MAX_CSV_BYTES, parseSalesCsv } from "@/lib/csv/parser";
 import type { SkippedRow } from "@/lib/csv/types";
 import { hashSales } from "@/lib/data/hash";
 import { isUploadId } from "@/lib/data/types";
-import { buildDashboard } from "@/lib/kpi/aggregate";
+import { ALL_PERIOD, buildDashboard } from "@/lib/kpi/aggregate";
 
 export type UploadResult =
   | { status: "error"; message: string; headers?: string[]; skipped?: SkippedRow[] }
@@ -84,7 +84,9 @@ export async function analyzeMonth(
     if (upload.userId !== userId) return { error: "分析を生成できるのは取り込んだ本人のみです。" };
 
     const dashboard = buildDashboard(await repository.listRows(upload), month);
-    if (!dashboard || dashboard.month !== month) return { error: "対象月のデータがありません。" };
+    if (!dashboard || dashboard.month !== month || month === ALL_PERIOD) {
+      return { error: "対象月のデータがありません。" };
+    }
 
     const key = { uploadId: upload.id, month, provider: ANALYSIS_PROVIDER };
     if (!(await repository.findReport(key))) {

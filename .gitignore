@@ -49,3 +49,6 @@ next-env.d.ts
 
 # ローカルモードの保存データ
 /.local-data/
+
+# 有料APIの評価結果
+/.eval/

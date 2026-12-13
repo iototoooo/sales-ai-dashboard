@@ -35,6 +35,21 @@ describe("入力データ", () => {
   });
 });
 
+describe("増減の要因", () => {
+  it("カテゴリごとの前月差を渡し、当月の売上がなくなったカテゴリも残す", () => {
+    const rows = [
+      sale({ category: "終了", revenue: 500 }),
+      sale({ order_date: "2026-02-01", category: "継続", revenue: 300 }),
+    ];
+    const data = buildAnalysisInput(buildDashboard(rows)!);
+    expect(data.売上.前月差).toBe("-¥200");
+    expect(data.カテゴリ別売上.map((c) => [c.カテゴリ, c.売上, c.前月差])).toEqual([
+      ["継続", "¥300", "+¥300"],
+      ["終了", "¥0", "-¥500"],
+    ]);
+  });
+});
+
 describe("モック", () => {
   it.each(["2026-01", "2026-02", "2026-03"])("%s の結果が検証を通る", async (month) => {
     const data = buildAnalysisInput(buildDashboard(syntheticRows(), month)!);

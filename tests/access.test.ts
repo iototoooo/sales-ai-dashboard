@@ -138,7 +138,8 @@ describe("分析の生成（Server Action）", () => {
     repository.findUpload.mockResolvedValue({ id: UPLOAD_ID, userId: "other" });
     await expectRejected(UPLOAD_ID, "2026-03");
   });
-  it("存在しない月と不正なIDを拒否する", async () => {
+  it("存在しない月、全期間、不正なIDを拒否する", async () => {
+    await expectRejected(UPLOAD_ID, "all");
     await expectRejected(UPLOAD_ID, "2030-01");
     await expectRejected("x", "2026-03");
   });

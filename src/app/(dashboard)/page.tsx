@@ -6,7 +6,7 @@ import { ANALYSIS_PROVIDER } from "@/lib/analysis/generate";
 import { requireSession } from "@/lib/auth/session";
 import { isUploadId } from "@/lib/data/types";
 import { monthLabel, rate, signed, yen } from "@/lib/format";
-import { buildDashboard } from "@/lib/kpi/aggregate";
+import { ALL_PERIOD, buildDashboard } from "@/lib/kpi/aggregate";
 
 export default async function DashboardPage({ searchParams }: PageProps<"/">) {
   const { repository, userId } = await requireSession();
@@ -25,15 +25,23 @@ export default async function DashboardPage({ searchParams }: PageProps<"/">) {
       </p>
     );
   }
-  const report = await repository.findReport({
-    uploadId: upload.id,
-    month: data.month,
-    provider: ANALYSIS_PROVIDER,
-  });
-  const { current, change, overall } = data;
-  const firstMonthNote = data.previous
-    ? ""
-    : "（データの最初の月は、過去の購入歴がないため低く出ます）";
+  // 分析コメントは月次報告用のため、全期間の表示では扱わない。
+  const report =
+    data.month === ALL_PERIOD
+      ? null
+      : await repository.findReport({
+          uploadId: upload.id,
+          month: data.month,
+          provider: ANALYSIS_PROVIDER,
+        });
+  const { current, change, total } = data;
+  const isAll = data.month === ALL_PERIOD;
+  const isFirstMonth = !isAll && data.previous === null;
+  const repeatNote = isAll
+    ? `購入者${total.customers}人中、${total.repeatCustomers}人が2ヶ月以上で購入`
+    : `当月の購入者${current.customers}人中、${current.repeatCustomers}人が過去の月にも購入` +
+      (isFirstMonth ? "（データの最初の月は、過去の購入歴がないため0%になります）" : "") +
+      `。全期間では${rate(total.repeatRate)}（${total.repeatCustomers}/${total.customers}人）`;
 
   return (
     <>
@@ -76,11 +84,7 @@ export default async function DashboardPage({ searchParams }: PageProps<"/">) {
           value={rate(current.repeatRate)}
           change={change.repeatRate}
           changeText={signed(change.repeatRate, "pt")}
-          note={
-            `当月の購入者${current.customers}人中、${current.repeatCustomers}人がリピーター` +
-            `${firstMonthNote}。全期間では${rate(overall.repeatRate)}` +
-            `（${overall.repeatCustomers}/${overall.customers}人）`
-          }
+          note={repeatNote}
         />
       </section>
 
@@ -118,6 +122,14 @@ export default async function DashboardPage({ searchParams }: PageProps<"/">) {
                     <td>{rate(item.repeatRate)}</td>
                   </tr>
                 ))}
+                <tr className="font-bold">
+                  <th scope="row">合計</th>
+                  <td>{yen(total.revenue)}</td>
+                  <td>{yen(total.grossProfit)}</td>
+                  <td>{total.quantity.toLocaleString("ja-JP")}</td>
+                  <td>{total.customers.toLocaleString("ja-JP")}</td>
+                  <td>{rate(total.repeatRate)}</td>
+                </tr>
               </tbody>
             </table>
           </div>
@@ -161,13 +173,15 @@ export default async function DashboardPage({ searchParams }: PageProps<"/">) {
         </section>
       </div>
 
-      <AnalysisPanel
-        key={`${upload.id}-${data.month}`}
-        uploadId={upload.id}
-        month={data.month}
-        report={report}
-        canGenerate={upload.userId === userId}
-      />
+      {!isAll && (
+        <AnalysisPanel
+          key={`${upload.id}-${data.month}`}
+          uploadId={upload.id}
+          month={data.month}
+          report={report}
+          canGenerate={upload.userId === userId}
+        />
+      )}
     </>
   );
 }

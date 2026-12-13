@@ -4,13 +4,18 @@ import type { SaleRow } from "@/lib/csv/types";
  * KPIの定義（docs/kpi-definition.md と対応）
  * - 売上: revenue の合計。revenue は行の合計額なので quantity を掛けない。
  * - 粗利: revenue の合計 − cost の合計。cost も行の合計額。
- * - リピート率: その月の購入者のうち、データ内でその月末までに
- *   「異なる日」に2回以上購入した人の割合。
+ * - リピーター: 2ヶ月以上で購入した顧客（教材の定義）。
+ * - 全期間のリピート率: 全購入者のうちリピーターの割合（教材の計算式）。
+ * - 月のリピート率: 当月の購入者のうち、当月末までのデータでリピーターに当たる人の割合。
+ *   つまり「過去の月にも購入した人」の割合。教材に月別の式はなく、上の定義を月に当てはめた。
  * 金額はすべて円の整数で計算し、割合だけを最後に1回丸める。
  */
 
-export type MonthlyKpi = {
-  /** YYYY-MM */
+/** 表示期間に月ではなく全期間を指定するときの値 */
+export const ALL_PERIOD = "all";
+
+export type PeriodKpi = {
+  /** YYYY-MM、または ALL_PERIOD */
   month: string;
   revenue: number;
   grossProfit: number;
@@ -48,6 +53,9 @@ export function pointChange(current: number | null, previous: number | null): nu
 
 const monthOf = (row: SaleRow) => row.order_date.slice(0, 7);
 
+const rowsIn = (rows: SaleRow[], period: string) =>
+  period === ALL_PERIOD ? rows : rows.filter((row) => monthOf(row) === period);
+
 const sum = (rows: SaleRow[], key: "revenue" | "cost" | "quantity") =>
   rows.reduce((total, row) => total + row[key], 0);
 
@@ -65,46 +73,41 @@ export function listMonths(rows: SaleRow[]): string[] {
   return months;
 }
 
-/** 指定日までのデータで、異なる日に2回以上購入した顧客を返す。 */
-function repeatersIn(rows: SaleRow[]): Set<string> {
-  const dates = new Map<string, Set<string>>();
+/** 2ヶ月以上で購入した顧客を返す。同じ月に何度購入しても1ヶ月と数える。 */
+function findRepeaters(rows: SaleRow[]): Set<string> {
+  const months = new Map<string, Set<string>>();
   for (const row of rows) {
-    const seen = dates.get(row.customer_id) ?? new Set<string>();
-    dates.set(row.customer_id, seen.add(row.order_date));
+    const seen = months.get(row.customer_id) ?? new Set<string>();
+    months.set(row.customer_id, seen.add(monthOf(row)));
   }
-  return new Set([...dates].filter(([, days]) => days.size >= 2).map(([id]) => id));
+  return new Set([...months].filter(([, seen]) => seen.size >= 2).map(([id]) => id));
 }
 
-export function aggregateMonths(rows: SaleRow[]): MonthlyKpi[] {
-  return listMonths(rows).map((month) => {
-    const current = rows.filter((row) => monthOf(row) === month);
-    const repeaters = repeatersIn(rows.filter((row) => monthOf(row) <= month));
-    const customers = new Set(current.map((row) => row.customer_id));
-    const repeatCustomers = [...customers].filter((id) => repeaters.has(id)).length;
-    const revenue = sum(current, "revenue");
-    return {
-      month,
-      revenue,
-      grossProfit: revenue - sum(current, "cost"),
-      quantity: sum(current, "quantity"),
-      customers: customers.size,
-      repeatCustomers,
-      repeatRate: percent(repeatCustomers, customers.size),
-    };
-  });
+export function aggregatePeriod(rows: SaleRow[], period: string): PeriodKpi {
+  const current = rowsIn(rows, period);
+  const history = period === ALL_PERIOD ? rows : rows.filter((row) => monthOf(row) <= period);
+  const repeaters = findRepeaters(history);
+  const customers = new Set(current.map((row) => row.customer_id));
+  const repeatCustomers = [...customers].filter((id) => repeaters.has(id)).length;
+  const revenue = sum(current, "revenue");
+  return {
+    month: period,
+    revenue,
+    grossProfit: revenue - sum(current, "cost"),
+    quantity: sum(current, "quantity"),
+    customers: customers.size,
+    repeatCustomers,
+    repeatRate: percent(repeatCustomers, customers.size),
+  };
 }
 
-/** データ全期間のリピート率（2回以上購入した人 ÷ 全購入者）。 */
-export function overallRepeat(rows: SaleRow[]) {
-  const customers = new Set(rows.map((row) => row.customer_id)).size;
-  const repeatCustomers = repeatersIn(rows).size;
-  return { customers, repeatCustomers, repeatRate: percent(repeatCustomers, customers) };
-}
+export const aggregateMonths = (rows: SaleRow[]): PeriodKpi[] =>
+  listMonths(rows).map((month) => aggregatePeriod(rows, month));
 
 const compareText = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0);
 
-export function aggregateCategories(rows: SaleRow[], month: string): CategorySales[] {
-  const current = rows.filter((row) => monthOf(row) === month);
+export function aggregateCategories(rows: SaleRow[], period: string): CategorySales[] {
+  const current = rowsIn(rows, period);
   const total = sum(current, "revenue");
   const totals = new Map<string, number>();
   for (const row of current) {
@@ -116,10 +119,9 @@ export function aggregateCategories(rows: SaleRow[], month: string): CategorySal
 }
 
 /** 数量の多い順に上位を返す。同数なら売上、次にSKUの順。商品名は最新の表記を使う。 */
-export function topSkus(rows: SaleRow[], month: string, limit = 10): SkuSales[] {
+export function topSkus(rows: SaleRow[], period: string, limit = 10): SkuSales[] {
   const totals = new Map<string, SkuSales & { latest: string }>();
-  for (const row of rows) {
-    if (monthOf(row) !== month) continue;
+  for (const row of rowsIn(rows, period)) {
     const item = totals.get(row.sku) ?? {
       sku: row.sku,
       productName: row.product_name,
@@ -142,30 +144,34 @@ export function topSkus(rows: SaleRow[], month: string, limit = 10): SkuSales[] 
 }
 
 export type Dashboard = {
+  /** YYYY-MM、または ALL_PERIOD */
   month: string;
-  months: MonthlyKpi[];
-  current: MonthlyKpi;
-  previous: MonthlyKpi | null;
+  months: PeriodKpi[];
+  current: PeriodKpi;
+  previous: PeriodKpi | null;
   change: {
     revenue: number | null;
     grossProfit: number | null;
     /** ポイント差 */
     repeatRate: number | null;
   };
-  overall: ReturnType<typeof overallRepeat>;
+  /** 全期間の合計 */
+  total: PeriodKpi;
   categories: CategorySales[];
   previousCategories: CategorySales[];
   skus: SkuSales[];
 };
 
-/** 指定月（未指定・範囲外なら最新月）のダッシュボード用データをまとめる。 */
-export function buildDashboard(rows: SaleRow[], requestedMonth?: string): Dashboard | null {
+/** 指定期間（未指定・範囲外なら最新月）のダッシュボード用データをまとめる。 */
+export function buildDashboard(rows: SaleRow[], requested?: string): Dashboard | null {
   const months = aggregateMonths(rows);
   if (months.length === 0) return null;
-  const requested = months.findIndex((item) => item.month === requestedMonth);
-  const index = requested === -1 ? months.length - 1 : requested;
-  const current = months[index];
-  const previous = months[index - 1] ?? null;
+  const total = aggregatePeriod(rows, ALL_PERIOD);
+  const found = months.findIndex((item) => item.month === requested);
+  const index = found === -1 ? months.length - 1 : found;
+  const isAll = requested === ALL_PERIOD;
+  const current = isAll ? total : months[index];
+  const previous = isAll ? null : (months[index - 1] ?? null);
   return {
     month: current.month,
     months,
@@ -176,7 +182,7 @@ export function buildDashboard(rows: SaleRow[], requestedMonth?: string): Dashbo
       grossProfit: changeRate(current.grossProfit, previous?.grossProfit),
       repeatRate: pointChange(current.repeatRate, previous?.repeatRate ?? null),
     },
-    overall: overallRepeat(rows),
+    total,
     categories: aggregateCategories(rows, current.month),
     previousCategories: previous ? aggregateCategories(rows, previous.month) : [],
     skus: topSkus(rows, current.month),

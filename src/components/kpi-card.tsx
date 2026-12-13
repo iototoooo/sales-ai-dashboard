@@ -19,7 +19,7 @@ export function KpiCard({ label, value, change, changeText, note }: Props) {
       <p className="text-sm text-slate-600">{label}</p>
       <p className="mt-1 text-3xl font-bold text-brand-navy">{value}</p>
       <p className={`mt-1 text-sm font-semibold ${color}`}>
-        {change === null ? "前月比 —（比較できる前月データなし）" : `${icon}前月比 ${changeText}`}
+        {change === null ? "前月比 —（比較対象なし）" : `${icon}前月比 ${changeText}`}
       </p>
       {note && <p className="mt-2 text-xs text-slate-600">{note}</p>}
     </div>

@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  ALL_PERIOD,
   aggregateMonths,
   buildDashboard,
   changeRate,
@@ -24,7 +25,7 @@ describe("自作データの集計", () => {
       m.repeatRate,
     ]);
     expect(actual).toEqual([
-      ["2026-01", 10000, 5000, 5, "1/3", 33.3],
+      ["2026-01", 10000, 5000, 5, "0/3", 0],
       ["2026-02", 7500, 3600, 4, "1/2", 50],
       ["2026-03", 17000, 8100, 8, "2/3", 66.7],
     ]);
@@ -35,7 +36,7 @@ describe("自作データの集計", () => {
     expect(buildDashboard(syntheticRows(), "2026-02")!.change).toEqual({
       revenue: -25,
       grossProfit: -28,
-      repeatRate: 16.7,
+      repeatRate: 50,
     });
   });
 
@@ -45,8 +46,25 @@ describe("自作データの集計", () => {
     expect(first.change).toEqual({ revenue: null, grossProfit: null, repeatRate: null });
   });
 
-  it("全期間のリピート率", () => {
-    expect(dashboard.overall).toEqual({ customers: 5, repeatCustomers: 3, repeatRate: 60 });
+  it("全期間を選ぶと、合計・カテゴリ別・SKUを通算し、前月比は出さない", () => {
+    const all = buildDashboard(syntheticRows(), ALL_PERIOD)!;
+    expect(all.current).toEqual({
+      month: ALL_PERIOD,
+      revenue: 34500,
+      grossProfit: 16700,
+      quantity: 17,
+      customers: 5,
+      repeatCustomers: 3,
+      repeatRate: 60,
+    });
+    expect(all.current).toEqual(dashboard.total);
+    expect(all.change).toEqual({ revenue: null, grossProfit: null, repeatRate: null });
+    expect(all.categories.map((item) => [item.category, item.revenue])).toEqual([
+      ["家具", 16000],
+      ["食器", 12500],
+      ["布製品", 6000],
+    ]);
+    expect(all.skus[0]).toMatchObject({ sku: "S-TOWEL", quantity: 6 });
   });
 
   it("カテゴリ別は選択月だけを集計し、合計が月の売上と一致する", () => {
@@ -73,9 +91,10 @@ describe("自作データの集計", () => {
 });
 
 describe("境界値", () => {
-  it("同じ日の複数明細は1回の購入とみなす", () => {
-    const rows = [sale({ sku: "A" }), sale({ sku: "B" })];
+  it("同じ月に何度購入しても、2ヶ月以上の購入がなければリピーターにしない", () => {
+    const rows = [sale(), sale({ order_date: "2026-01-20" })];
     expect(aggregateMonths(rows)[0].repeatRate).toBe(0);
+    expect(buildDashboard(rows)!.total.repeatRate).toBe(0);
   });
 
   it("翌月以降の購入は、その月のリピート率に影響しない", () => {

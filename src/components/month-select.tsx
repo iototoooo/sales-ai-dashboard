@@ -3,6 +3,7 @@
 import { useRouter } from "next/navigation";
 import { useTransition } from "react";
 import { monthLabel } from "@/lib/format";
+import { ALL_PERIOD } from "@/lib/kpi/aggregate";
 
 type Props = { month: string; months: string[]; uploadId?: string };
 
@@ -27,6 +28,7 @@ export function MonthSelect({ month, months, uploadId }: Props) {
             {monthLabel(item)}
           </option>
         ))}
+        <option value={ALL_PERIOD}>{monthLabel(ALL_PERIOD)}</option>
       </select>
     </label>
   );

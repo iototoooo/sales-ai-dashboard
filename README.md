@@ -6,7 +6,7 @@
 ## 機能
 
 - CSVのドラッグ＆ドロップ取り込み（列名・日付・金額の正規化、スキップ行の理由表示とCSV出力、重複防止）
-- 売上・粗利・リピート率と前月比、月次推移、カテゴリ別売上、SKUトップ10
+- 売上・粗利・リピート率と前月比、月次推移、カテゴリ別売上、SKUトップ10（月別・全期間）
 - 分析コメント（サマリー・注目ポイント・懸念点・アクション提案）。集計にない数値を含む応答は破棄
 - ログイン（Supabase Auth）と行単位のアクセス制御（RLS）
 
@@ -38,8 +38,9 @@ npm run dev        # http://localhost:3800
 | `APP_MODE` | `local` でログインなしのローカル確認用になる。Vercel上では無効 |
 | `SUPABASE_URL` | SupabaseプロジェクトのURL |
 | `SUPABASE_PUBLISHABLE_KEY` | Supabaseの公開キー。サービスロールキーは使わない |
+| `ANTHROPIC_API_KEY` | AI分析の評価でだけ使う。アプリ本体とCIでは使わない |
 
-どちらの設定もない場合は、データを公開せず503を返します。
+Supabaseの設定も `APP_MODE` もない場合は、データを公開せず503を返します。
 
 ## 運用マニュアル
 
@@ -82,12 +83,31 @@ KPIの計算方法は [docs/kpi-definition.md](docs/kpi-definition.md) を参照
 
 ## Supabaseの設定（未実施）
 
+**実際のSupabase環境ではまだ検証していません。** アクセス制御（RLS）は、組み込みのPostgreSQLに
+Supabaseのロールを再現して検証しています。ログインと保存は、接続後に実環境での確認が必要です。
+
 1. `supabase/migrations/0001_init.sql` を実行する
 2. **Authenticationの設定で新規登録（Allow new users to sign up）を無効にする。**
    ログインした人は全員データを閲覧できるため、有効のままだと第三者が登録して閲覧できてしまう
 3. 利用者を管理画面から追加する
 
+## AI分析の評価（有料API）
+
+2025年11月の教材データで、Claudeの分析品質を評価します。教材CSVがある環境でだけ動きます。
+
+```bash
+npm run eval:analysis                  # 確認のみ。費用の上限を表示し、APIは呼ばない
+npm run eval:analysis -- --execute     # 1回だけ実行する（有料）
+```
+
+- モデルは `claude-haiku-5-5`（標準）と `claude-sonnet-5-5` を `--model` で選べます。
+- 累計0.10 USDを超える可能性があれば送信しません。予算は `.eval/` の記録から計算するため、途中で消さないでください。
+- 同じ内容は再実行せず、保存済みの結果を表示します。やり直す場合だけ `--rerun` を付けます。
+- 送信するのは集計値だけです。顧客IDは含みません。
+- 結果は `.eval/`（Git管理外）に保存します。`.md` の確認欄で文章の内容を人が判断します。
+
 ## CI/CD
 
 PRとmainへのpushで、型チェック・Lint・テスト・ビルドを実行します（`.github/workflows/ci.yml`）。
+どれかが失敗すると後続は止まります。APIキーは使わず、有料APIも呼びません。
 Vercelへの自動デプロイは未接続です。
