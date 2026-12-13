@@ -50,6 +50,51 @@ describe("増減の要因", () => {
   });
 });
 
+describe("構成比と増減の関係（計算して渡す値）", () => {
+  type Amounts = Record<string, number>;
+  const build = (previous: Amounts, current: Amounts) => {
+    const rows = (date: string, amounts: Amounts) =>
+      Object.entries(amounts).map(([category, revenue]) =>
+        sale({ order_date: date, category, revenue }),
+      );
+    return buildAnalysisInput(
+      buildDashboard([...rows("2026-01-01", previous), ...rows("2026-02-01", current)], "2026-02")!,
+    );
+  };
+  const amount = (value: string) => Number(value.replace(/[^\d-]/g, ""));
+
+  it("構成比が最大のカテゴリを渡し、同額なら両方を渡す", () => {
+    expect(build({ 甲: 900, 乙: 100 }, { 甲: 200, 乙: 600 }).売上構成比が最大のカテゴリ).toEqual({
+      カテゴリ: ["乙"],
+      構成比: "75.0%",
+    });
+    expect(build({ 甲: 1 }, { 甲: 300, 乙: 300 }).売上構成比が最大のカテゴリ.カテゴリ).toHaveLength(2);
+  });
+
+  it.each([
+    ["増加が減少を上回る", { 甲: 100, 乙: 400 }, { 甲: 900, 乙: 100 }, "増加額の合計は全体の増加額を上回る"],
+    ["減少が増加を上回る", { 甲: 900, 乙: 100 }, { 甲: 100, 乙: 400 }, "減少額の合計は全体の減少額を上回る"],
+    ["同額で相殺", { 甲: 100, 乙: 400 }, { 甲: 400, 乙: 100 }, "同額で相殺"],
+    ["増加のみ", { 甲: 100 }, { 甲: 200, 乙: 50 }, "減少したカテゴリはなく"],
+    ["減少のみ（売上がなくなったカテゴリ）", { 甲: 100, 乙: 50 }, { 甲: 80 }, "増加したカテゴリはなく"],
+    ["変化なし", { 甲: 100 }, { 甲: 100 }, "前月と同額"],
+  ])("カテゴリ別増減の合計が全体と一致し、関係を正しく表す: %s", (_, previous, current, relation) => {
+    const data = build(previous as Amounts, current as Amounts);
+    const change = data.売上増減の内訳;
+    if (typeof change === "string") throw new Error(change);
+    const total = data.カテゴリ別売上.reduce((sum, row) => sum + amount(row.前月差), 0);
+    expect(total).toBe(amount(data.売上.前月差));
+    expect(amount(change.増加額の合計) + amount(change.減少額の合計)).toBe(total);
+    expect(change.全体の前月差).toBe(data.売上.前月差);
+    expect(change.関係).toContain(relation);
+  });
+
+  it("前月がなければ、増減の関係を作らない", () => {
+    const data = buildAnalysisInput(buildDashboard([sale()])!);
+    expect(data.売上増減の内訳).toContain("比較できない");
+  });
+});
+
 describe("モック", () => {
   it.each(["2026-01", "2026-02", "2026-03"])("%s の結果が検証を通る", async (month) => {
     const data = buildAnalysisInput(buildDashboard(syntheticRows(), month)!);

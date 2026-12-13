@@ -6,9 +6,16 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { buildAnalysisInput } from "@/lib/analysis/input";
 import { generateMockReport } from "@/lib/analysis/mock";
 import { buildDashboard } from "@/lib/kpi/aggregate";
-import { buildRequest, checkReport, decide, maxCost, type EvalRecord } from "../scripts/eval/plan";
+import {
+  buildRequest,
+  checkConsistency,
+  checkReport,
+  decide,
+  maxCost,
+  type EvalRecord,
+} from "../scripts/eval/plan";
 import { execute, loadRecords } from "../scripts/eval/run";
-import { syntheticRows } from "./helpers";
+import { sale, syntheticRows } from "./helpers";
 
 // 通信はすべて偽の応答に置き換える。有料APIは呼ばない。
 const input = buildAnalysisInput(buildDashboard(syntheticRows())!);
@@ -140,5 +147,67 @@ describe("自動判定", () => {
     expect(results("売上は¥17,000。食器が好調。")).toEqual([
       true, true, true, false, false, false, false,
     ]);
+  });
+});
+
+describe("文章の矛盾の簡易検査", () => {
+  // 甲が+800円、乙が-300円、丙が-100円で、全体は+400円。甲の増加額が全体の増加額を上回る。
+  const month = (order_date: string, amounts: Record<string, number>) =>
+    Object.entries(amounts).map(([category, revenue]) =>
+      sale({ order_date, category: `${category}分類`, revenue }),
+    );
+  const data = buildAnalysisInput(
+    buildDashboard([
+      ...month("2026-01-01", { 甲: 100, 乙: 400, 丙: 200 }),
+      ...month("2026-02-01", { 甲: 900, 乙: 100, 丙: 100 }),
+    ])!,
+  );
+  const good = "甲分類の増加（+800円）が他カテゴリの減少を補い、全体の増加を牽引しました。";
+  const passed = (text: string) => checkConsistency(text, data).map((check) => check.passed);
+  const [DEPENDENCY, LARGEST, ATTRIBUTION, EXPLAINED] = [0, 1, 2, 3];
+
+  it.each([
+    "甲分類への依存度が高い状況です。",
+    "甲分類が構成比81.8%を占め、依存が強まっています。",
+    "依存度が高いのは甲分類です。",
+    "甲分類以外への依存度は低い状況です。",
+    "構成比が最大のカテゴリは甲分類です。",
+    "乙分類（-300円、-75.0%）と丙分類（-100円）は前月を下回りました。",
+    "甲分類以外のカテゴリが減少し、甲分類への依存が強まりました。",
+  ])("正しい説明は通す: %s", (text) => {
+    expect(passed(good + text)).toEqual([true, true, true, true]);
+  });
+
+  it.each([
+    ["意味の逆転（実評価で見つかった誤り）", DEPENDENCY, "甲分類以外への依存度は高い状況です。"],
+    ["意味の逆転（言い換え）", DEPENDENCY, "甲分類を除くカテゴリへの依存が課題です。"],
+    ["別のカテゴリへの依存", DEPENDENCY, "乙分類への依存度が高い状況です。"],
+    ["最大のカテゴリへの依存が低い", DEPENDENCY, "甲分類への依存度は低い状況です。"],
+    ["依存先を名指ししていない", DEPENDENCY, "特定カテゴリへの依存が強まっています。"],
+    ["最大のカテゴリの取り違え", LARGEST, "構成比が最も高いのは乙分類です。"],
+    ["数値の取り違え", ATTRIBUTION, "乙分類は構成比81.8%です。"],
+    ["増加の寄与の過小評価", EXPLAINED, "甲分類が売上増加分の大半を占めています。"],
+  ])("誤りを見つける: %s", (_, index, text) => {
+    const expected = [true, true, true, true];
+    expected[index] = false;
+    expect(passed(good + text)).toEqual(expected);
+  });
+
+  it("他カテゴリの減少に触れていなければ不合格にする", () => {
+    expect(passed("甲分類が+800円と伸び、全体の増加を牽引しました。")[EXPLAINED]).toBe(false);
+  });
+
+  it("要約が正しくても、懸念点が矛盾していれば見つける", () => {
+    const report = {
+      summary: `${good}甲分類への依存度が高い状況です。`,
+      highlights: ["甲分類の構成比は81.8%です。"],
+      concerns: ["乙分類への依存が課題です。"],
+      actions: [],
+    };
+    expect(passed(JSON.stringify(report))).toEqual([false, true, true, true]);
+  });
+
+  it("文の形に頼るため、検出できない矛盾がある（人の確認が必要）", () => {
+    expect(passed(`${good}売上は乙分類が支えています。`)).toEqual([true, true, true, true]);
   });
 });

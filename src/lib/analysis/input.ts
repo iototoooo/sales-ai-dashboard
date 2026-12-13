@@ -18,6 +18,12 @@ export function buildAnalysisInput(data: Dashboard) {
       .filter((item) => !present.has(item.category))
       .map(({ category }) => ({ category, revenue: 0, share: percent(0, current.revenue) })),
   ];
+  const differences = categories.map((item) => ({
+    category: item.category,
+    amount: item.revenue - (previousRevenue.get(item.category) ?? 0),
+  }));
+  const topRevenue = Math.max(0, ...categories.map((item) => item.revenue));
+  const top = categories.filter((item) => item.revenue > 0 && item.revenue === topRevenue);
   return {
     対象月: monthLabel(data.month),
     比較月: previous ? monthLabel(previous.month) : "なし",
@@ -38,13 +44,16 @@ export function buildAnalysisInput(data: Dashboard) {
       前月: rate(previous?.repeatRate ?? null),
       前月差: signed(data.change.repeatRate, "pt"),
     },
-    カテゴリ別売上: categories.map((item) => ({
+    売上構成比が最大のカテゴリ: {
+      カテゴリ: top.map((item) => item.category),
+      構成比: rate(top[0]?.share ?? null),
+    },
+    売上増減の内訳: previous ? explainChange(differences) : "前月のデータがなく比較できない",
+    カテゴリ別売上: categories.map((item, index) => ({
       カテゴリ: item.category,
       売上: yen(item.revenue),
       構成比: rate(item.share),
-      前月差: previous
-        ? signedYen(item.revenue - (previousRevenue.get(item.category) ?? 0))
-        : "—",
+      前月差: previous ? signedYen(differences[index].amount) : "—",
       前月比: signed(changeRate(item.revenue, previousRevenue.get(item.category)), "%"),
     })),
     SKU数量上位: data.skus.map((item) => ({
@@ -53,6 +62,39 @@ export function buildAnalysisInput(data: Dashboard) {
       数量: `${item.quantity}点`,
       売上: yen(item.revenue),
     })),
+  };
+}
+
+/** カテゴリ別の増減と全体の増減の関係。AIに推論させると誤るため、計算して文で渡す。 */
+function explainChange(differences: { category: string; amount: number }[]) {
+  const up = differences.filter((item) => item.amount > 0);
+  const down = differences.filter((item) => item.amount < 0);
+  const sum = (items: typeof differences) => items.reduce((total, item) => total + item.amount, 0);
+  const total = sum(differences);
+
+  let relation = "すべてのカテゴリが前月と同額";
+  if (up.length > 0 && down.length > 0) {
+    if (total > 0) {
+      relation =
+        "増加額の合計は全体の増加額を上回る。その差は、減少したカテゴリによって相殺された分である";
+    } else if (total < 0) {
+      relation =
+        "減少額の合計は全体の減少額を上回る。その差は、増加したカテゴリが補った分である";
+    } else {
+      relation = "増加と減少が同額で相殺され、全体は前月と同額";
+    }
+  } else if (up.length > 0) {
+    relation = "減少したカテゴリはなく、増加額の合計が全体の増加額と一致する";
+  } else if (down.length > 0) {
+    relation = "増加したカテゴリはなく、減少額の合計が全体の減少額と一致する";
+  }
+  return {
+    増加したカテゴリ: up.map((item) => item.category),
+    増加額の合計: signedYen(sum(up)),
+    減少したカテゴリ: down.map((item) => item.category),
+    減少額の合計: signedYen(sum(down)),
+    全体の前月差: signedYen(total),
+    関係: relation,
   };
 }
 
