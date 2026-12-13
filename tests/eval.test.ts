@@ -128,12 +128,17 @@ describe("再実行と予算", () => {
 describe("自動判定", () => {
   const results = (text: string) => checkReport(text, input, null).map((check) => check.passed);
 
-  it("必要な数値とカテゴリに触れていれば合格にする", () => {
-    expect(results("売上は前月比+126.7%、粗利は+125.0%。食器が伸びた。")).toEqual([
-      true, true, true, true, true,
-    ]);
+  it("必要な数値に触れていれば、すべて合格にする", () => {
+    const text =
+      "売上は¥17,000（前月比+126.7%）、粗利は8,100円（+125.0%）。食器が前月差+¥4,500と伸びた。";
+    expect(results(text)).toEqual(Array(7).fill(true));
   });
-  it("符号が逆、数値やカテゴリへの言及なしを見つける", () => {
-    expect(results("売上は前月比-126.7%。")).toEqual([true, false, true, false, false]);
+  it("符号が逆の数値を見つける", () => {
+    expect(results("売上は¥17,000で前月比-126.7%。")[1]).toBe(false);
+  });
+  it("カテゴリ名だけで、伸びを示す数値がなければ不合格にする", () => {
+    expect(results("売上は¥17,000。食器が好調。")).toEqual([
+      true, true, true, false, false, false, false,
+    ]);
   });
 });

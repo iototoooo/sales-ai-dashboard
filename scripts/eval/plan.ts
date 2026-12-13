@@ -44,6 +44,20 @@ const cost = (model: ModelId, inputTokens: number, outputTokens: number) =>
 export const maxCost = (request: EvalRequest) =>
   cost(request.model, Buffer.byteLength(JSON.stringify(request)) + 1000, request.max_tokens);
 
+/**
+ * 費用の見込み。入力は「1文字＝1トークン」、出力は思考分を含めて2,500トークンと仮定した概算。
+ * 正確なトークン数は実行後の usage で確認する。
+ */
+const TYPICAL_OUTPUT_TOKENS = 2500;
+export function estimate(request: EvalRequest) {
+  const inputTokens = JSON.stringify(request).length;
+  return {
+    inputTokens,
+    outputTokens: TYPICAL_OUTPUT_TOKENS,
+    costUsd: cost(request.model, inputTokens, TYPICAL_OUTPUT_TOKENS),
+  };
+}
+
 export const actualCost = (model: ModelId, usage: Anthropic.Usage) =>
   cost(
     model,
@@ -114,11 +128,26 @@ export function checkReport(raw: string, input: AnalysisInput, error: string | n
       name: "増減の符号が集計データと一致する",
       passed: signed.every((figure) => known.includes(figure.replace("−", "-"))),
     },
-    { name: `売上の前月比（${input.売上.前月比}）に触れている`, passed: includes(text, input.売上.前月比) },
-    { name: `粗利の前月比（${input.粗利.前月比}）に触れている`, passed: includes(text, input.粗利.前月比) },
-    { name: `最も伸びたカテゴリ（${driver.カテゴリ}）に触れている`, passed: text.includes(driver.カテゴリ) },
+    mention("売上", [input.売上.当月]),
+    mention("売上の前月比", [input.売上.前月比]),
+    mention("粗利", [input.粗利.当月]),
+    mention("粗利の前月との比較", [input.粗利.前月比, input.粗利.前月差, input.粗利.前月]),
+    {
+      name: `最も伸びたカテゴリ（${driver.カテゴリ}）と、その伸びを示す数値（${driver.前月差} / ${driver.前月比}）に触れている`,
+      passed:
+        text.includes(driver.カテゴリ) &&
+        (includes(text, driver.前月差) || includes(text, driver.前月比)),
+    },
   ];
+
+  function mention(label: string, figures: string[]): Check {
+    return {
+      name: `${label}（${figures.join(" / ")}）に触れている`,
+      passed: figures.some((figure) => includes(text, figure)),
+    };
+  }
 }
 
 const yenValue = (value: string) => Number(value.replace(/[^\d-]/g, "")) || 0;
-const includes = (text: string, figure: string) => text.includes(figure.replace(/^[+-]/, ""));
+/** 「¥8,100」と「8,100円」のどちらの表記でも見つける。 */
+const includes = (text: string, figure: string) => text.includes(figure.replace(/^[+-]?¥?/, ""));

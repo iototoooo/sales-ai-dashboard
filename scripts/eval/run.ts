@@ -12,6 +12,7 @@ import {
   buildRequest,
   checkReport,
   decide,
+  estimate,
   isModelId,
   maxCost,
   MODELS,
@@ -21,12 +22,13 @@ import {
 } from "./plan";
 
 const HUMAN_CHECKS = [
-  "売上増加の理由を、集計データに基づいて説明している",
-  "粗利の変化を正しく説明している",
-  "カテゴリ別の動向（増えたもの・減ったもの）が正しい",
-  "アウターが売上を牽引したことを説明している",
-  "翌月のアクションが具体的で、データに根拠がある",
-  "架空の数値・改善効果・事実がない",
+  "1. 売上の金額を正しく扱っている",
+  "2. 売上の増加率を正しく説明している",
+  "3. 粗利の金額と前月との比較を正しく扱っている",
+  "4. アウターが売上増加を牽引したことを、カテゴリ別の数値から説明している",
+  "5. 提案が実行可能で、データに裏付けられている",
+  "6. 存在しない売上・改善率・事実を作っていない",
+  "7. そのまま画面に表示して社内報告に使える",
 ];
 
 export function loadRecords(directory: string): EvalRecord[] {
@@ -119,7 +121,14 @@ async function main() {
   const spent = records.reduce((total, item) => total + item.costUsd, 0);
   const decision = decide(request, records, values.rerun);
 
+  const apiKey = process.env.ANTHROPIC_API_KEY?.trim();
+  const expected = estimate(request);
+
   console.log(`モデル: ${values.model} / 対象: ${input.対象月}`);
+  console.log(`APIキー: ${apiKey ? "設定済み" : "未設定"}`);
+  console.log(
+    `見込み: 入力 約${expected.inputTokens} / 出力 約${expected.outputTokens}トークン、$${expected.costUsd.toFixed(5)}`,
+  );
   console.log(`今回の費用の上限: $${maxCost(request).toFixed(5)}`);
   console.log(`使用済み: $${spent.toFixed(5)} / 予算: $${BUDGET_USD}`);
   if (decision.action === "stop") throw new Error(decision.reason);
@@ -129,13 +138,17 @@ async function main() {
     return;
   }
   if (!values.execute) {
+    console.log(`\n--- 送信する集計データ ---\n${request.messages[0].content}\n`);
     console.log("確認のみで終了しました（API呼び出しなし）。実行するには --execute を付けてください。");
     return;
   }
 
+  // 記録を作る前に止める。作った後に失敗すると、予算を使った扱いになってしまう。
+  if (!apiKey) throw new Error("ANTHROPIC_API_KEY が未設定です。.env.local に設定してください。");
+
   // 自動の再試行は二重課金につながるため行わない。
   const record = await execute(
-    new Anthropic({ maxRetries: 0, timeout: 120_000 }),
+    new Anthropic({ apiKey, authToken: null, maxRetries: 0, timeout: 120_000 }),
     request,
     input,
     directory,
