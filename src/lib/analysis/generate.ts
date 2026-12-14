@@ -2,19 +2,10 @@ import type { AnalysisInput } from "./input";
 import { generateMockReport } from "./mock";
 import { parseReport, type AnalysisReport } from "./report";
 
-/**
- * 現在はモックのみ。Claude APIを接続するときは、この定数と generateRaw を差し替える。
- * 応答の検証（parseReport）は、モックでも実APIでも同じものを通す。
- */
-export const ANALYSIS_PROVIDER = "mock";
-
-async function generateRaw(input: AnalysisInput): Promise<string> {
-  return generateMockReport(input);
-}
-
+/** 応答を作り、検証を通ったものだけを返す。モックでも実APIでも同じ検証を使う。 */
 export async function generateReport(
   input: AnalysisInput,
-  generate: (input: AnalysisInput) => Promise<string> = generateRaw,
+  generate: (input: AnalysisInput) => string | Promise<string> = generateMockReport,
 ): Promise<AnalysisReport> {
   return parseReport(await generate(input), input);
 }

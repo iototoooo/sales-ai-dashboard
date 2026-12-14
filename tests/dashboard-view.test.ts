@@ -4,9 +4,12 @@ import path from "node:path";
 import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import DashboardPage from "@/app/(dashboard)/page";
+import { generateReport } from "@/lib/analysis/generate";
+import { buildAnalysisInput } from "@/lib/analysis/input";
 import type { AnalysisReport } from "@/lib/analysis/report";
 import { createLocalRepository } from "@/lib/data/local-repository";
 import type { SalesRepository } from "@/lib/data/types";
+import { buildDashboard } from "@/lib/kpi/aggregate";
 import { syntheticRows } from "./helpers";
 
 // 画面全体を描画し、AIの文章に左右されず正しい数値が出ることを確かめる。
@@ -27,7 +30,10 @@ beforeEach(async () => {
   const input = { filename: "a.csv", contentHash: "h", skippedCount: 0, rows: syntheticRows() };
   uploadId = (await repository.importSales(input)).uploadId;
 });
-afterEach(() => rm(directory, { recursive: true }));
+afterEach(async () => {
+  vi.unstubAllEnvs();
+  await rm(directory, { recursive: true });
+});
 
 const silent: AnalysisReport = {
   summary: "数値に触れない要約です。",
@@ -38,8 +44,8 @@ const silent: AnalysisReport = {
     { priority: "medium", action: "提案2です。" },
   ],
 };
-const save = (month: string, report = silent) =>
-  repository.saveReport({ uploadId, month, provider: "mock" }, report);
+const save = (month: string, report = silent, provider = "mock") =>
+  repository.saveReport({ uploadId, month, provider }, report);
 
 async function render(month: string) {
   const html = renderToStaticMarkup(
@@ -96,8 +102,74 @@ describe("AI分析欄の重要な数値", () => {
     expect((await render("all")).html).not.toContain("AI分析コメント");
   });
 
+  it("KPI・グラフ・SKU表を、分析の有無にかかわらず表示する", async () => {
+    const { html } = await render("2026-03");
+    for (const title of ["月次推移", "カテゴリ別売上", "SKUトップ10"]) expect(html).toContain(title);
+  });
+
   it("人の確認が必要なことを、文章と一緒に表示する", async () => {
     await save("2026-03");
     expect((await render("2026-03")).html).toContain("人が確認してから社内報告に使ってください");
+  });
+});
+
+describe("モックと実際のAIの区別", () => {
+  const useClaude = () => {
+    vi.stubEnv("ANALYSIS_MODE", "claude");
+    vi.stubEnv("ANTHROPIC_API_KEY", "SECRET-KEY");
+    vi.stubEnv("APP_MODE", "local");
+    vi.stubEnv("NODE_ENV", "development");
+  };
+
+  it("モックは、生成の前後どちらでもモックと表示する", async () => {
+    expect((await render("2026-03")).html).toContain("モック表示（AI未接続・定型文）");
+    await save("2026-03");
+    const { html } = await render("2026-03");
+    expect(html).toContain("モック表示（AI未接続・定型文）");
+    expect(html).not.toContain("AIが生成");
+  });
+
+  it("AI接続時は、保存済みのモックを表示せず、有料であることを示す", async () => {
+    await save("2026-03");
+    useClaude();
+    const { html } = await render("2026-03");
+    expect(html).not.toContain(silent.summary);
+    expect(html).toContain("AI分析を生成（有料）");
+    expect(html).not.toContain("モック");
+  });
+
+  it("AIの結果にはモデル名を表示し、APIキーを含めない", async () => {
+    await save("2026-03", silent, "claude-haiku-5-5");
+    useClaude();
+    const { html } = await render("2026-03");
+    expect(html).toContain("AIが生成（claude-haiku-5-5）・要確認");
+    expect(html).not.toContain("SECRET-KEY");
+  });
+
+  it("設定が不足していれば、モックに切り替えず利用できないと表示する", async () => {
+    await save("2026-03");
+    vi.stubEnv("ANALYSIS_MODE", "claude");
+    vi.stubEnv("ANTHROPIC_API_KEY", "");
+    const { html, figures } = await render("2026-03");
+    expect(html).toContain("AI分析は設定が完了していないため利用できません");
+    expect(html).not.toContain("を生成");
+    expect(html).not.toContain(silent.summary);
+    expect(figures).toContain("粗利 ¥8,100");
+  });
+
+  it("自動検査で矛盾が見つかれば、警告を付けて表示する", async () => {
+    const wrong = { ...silent, concerns: ["家具以外への依存度が高い状況です。"] };
+    await save("2026-03", wrong);
+    expect((await render("2026-03")).html).toContain("自動検査で、次の項目を確認できませんでした");
+    await save("2026-02");
+    expect((await render("2026-02")).html).not.toContain("構成比が最大のカテゴリを指している");
+  });
+
+  it("モックの定型文には警告が出ない", async () => {
+    for (const month of ["2026-01", "2026-02", "2026-03"]) {
+      const data = buildAnalysisInput(buildDashboard(syntheticRows(), month)!);
+      await save(month, await generateReport(data));
+      expect((await render(month)).html).not.toContain("自動検査で");
+    }
   });
 });

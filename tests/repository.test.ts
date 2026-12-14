@@ -2,7 +2,7 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import type { SupabaseClient } from "@supabase/supabase-js";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createLocalRepository } from "@/lib/data/local-repository";
 import { createSupabaseRepository } from "@/lib/data/supabase-repository";
 import { sale } from "./helpers";
@@ -33,6 +33,61 @@ describe("ローカル保存", () => {
     await repository.saveReport(key, { ...report, summary: "2回目" });
     expect((await repository.findReport(key))?.summary).toBe("1回目");
     expect(await repository.findReport({ ...key, month: "2026-02" })).toBeNull();
+  });
+});
+
+describe("有料分析の実行権（ローカル）", () => {
+  const key = { uploadId: "u", month: "2026-01", provider: "claude-haiku-5-5" };
+  let directory: string;
+  beforeEach(async () => {
+    directory = await mkdtemp(path.join(tmpdir(), "sales-"));
+    vi.useFakeTimers({ toFake: ["Date"], now: new Date("2026-01-01T00:00:00Z") });
+  });
+  afterEach(async () => {
+    vi.useRealTimers();
+    await rm(directory, { recursive: true });
+  });
+  const wait = (minutes: number) => vi.setSystemTime(Date.now() + minutes * 60_000);
+
+  it("同時に呼ばれても1つだけが取れる", async () => {
+    // リポジトリは画面の操作ごとに作り直されるため、別々に作って試す。
+    const results = await Promise.all(
+      Array.from({ length: 5 }, () => createLocalRepository(directory, "u1").claimAnalysis(key)),
+    );
+    expect(results.sort()).toEqual(["busy", "busy", "busy", "busy", "claimed"]);
+  });
+
+  it("2分後に再実行でき、同じ月は3回まで", async () => {
+    const repository = createLocalRepository(directory, "u1");
+    for (let i = 0; i < 3; i++) {
+      expect(await repository.claimAnalysis(key)).toBe("claimed");
+      wait(1);
+      expect(await repository.claimAnalysis(key)).toBe("busy");
+      wait(2);
+    }
+    expect(await repository.claimAnalysis(key)).toBe("limit");
+  });
+
+  it("全体で24時間に20回まで", async () => {
+    const repository = createLocalRepository(directory, "u1");
+    for (let i = 0; i < 20; i++) {
+      expect(await repository.claimAnalysis({ ...key, uploadId: `u${i}` })).toBe("claimed");
+    }
+    expect(await repository.claimAnalysis(key)).toBe("limit");
+    wait(24 * 60 + 1);
+    expect(await repository.claimAnalysis(key)).toBe("claimed");
+  });
+});
+
+describe("Supabaseの実行権", () => {
+  const key = { uploadId: "u", month: "2026-01", provider: "claude-haiku-5-5" };
+  const claim = (response: object) =>
+    createSupabaseRepository({ rpc: async () => response } as unknown as SupabaseClient).claimAnalysis(key);
+
+  it("結果を返し、記録できなければ送信させない", async () => {
+    expect(await claim({ data: "busy", error: null })).toBe("busy");
+    await expect(claim({ data: null, error: { message: "x" } })).rejects.toThrow("記録できません");
+    await expect(claim({ data: "unknown", error: null })).rejects.toThrow();
   });
 });
 

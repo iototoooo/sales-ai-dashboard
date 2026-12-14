@@ -8,7 +8,9 @@ import { sale, syntheticRows } from "./helpers";
 // Supabaseが用意する auth スキーマとロールだけを最小限で再現している。
 const ALICE = "00000000-0000-4000-8000-000000000001";
 const BOB = "00000000-0000-4000-8000-000000000002";
-const migration = new URL("../supabase/migrations/0001_init.sql", import.meta.url);
+const migrations = ["0001_init.sql", "0002_analysis_runs.sql"].map(
+  (name) => new URL(`../supabase/migrations/${name}`, import.meta.url),
+);
 let db: PGlite;
 
 beforeAll(async () => {
@@ -25,7 +27,7 @@ beforeAll(async () => {
     alter default privileges in schema public grant execute on functions to anon, authenticated;
     insert into auth.users values ('${ALICE}'), ('${BOB}');
   `);
-  await db.exec(readFileSync(migration, "utf8"));
+  for (const file of migrations) await db.exec(readFileSync(file, "utf8"));
 }, 60_000);
 afterAll(() => db.close());
 beforeEach(() => db.exec("reset role; truncate public.uploads cascade;"));
@@ -138,5 +140,61 @@ describe("アクセス制御（RLS）", () => {
     const { result_id } = await importSales();
     await insertReport(result_id);
     await expect(insertReport(result_id)).rejects.toThrow(/duplicate key/);
+  });
+});
+
+describe("有料分析の実行権", () => {
+  const claim = async (uploadId: string, month = "2026-03") =>
+    (
+      await db.query<{ result: string }>("select public.claim_analysis($1, $2, $3) as result", [
+        uploadId,
+        month,
+        "claude-haiku-5-5",
+      ])
+    ).rows[0].result;
+  /** 実行済みの記録を過去にずらす（管理者として操作）。 */
+  async function moveBack(interval: string) {
+    await db.exec(`reset role; update public.analysis_runs set started_at = started_at - interval '${interval}'`);
+    await actAs("authenticated", ALICE);
+  }
+
+  it("続けて実行できず、2分後に再実行でき、同じ月は3回まで", async () => {
+    await actAs("authenticated", ALICE);
+    const { result_id } = await importSales();
+    for (let i = 0; i < 3; i++) {
+      expect(await claim(result_id)).toBe("claimed");
+      expect(await claim(result_id)).toBe("busy");
+      await moveBack("3 minutes");
+    }
+    expect(await claim(result_id)).toBe("limit");
+    expect(await claim(result_id, "2026-02")).toBe("claimed");
+  });
+
+  it("全体で24時間に20回まで", async () => {
+    await actAs("authenticated", ALICE);
+    const { result_id } = await importSales();
+    const month = (i: number) => `${2000 + i}-01`;
+    for (let i = 0; i < 20; i++) expect(await claim(result_id, month(i))).toBe("claimed");
+    expect(await claim(result_id, month(20))).toBe("limit");
+    await moveBack("25 hours");
+    expect(await claim(result_id, month(20))).toBe("claimed");
+  });
+
+  it("未ログインと、取り込んだ本人以外は実行権を取れない", async () => {
+    await actAs("authenticated", ALICE);
+    const { result_id } = await importSales();
+    await actAs("authenticated", BOB);
+    await expect(claim(result_id)).rejects.toThrow(/not allowed/);
+    await actAs("authenticated");
+    await expect(claim(result_id)).rejects.toThrow(/not allowed/);
+    await actAs("anon");
+    await expect(claim(result_id)).rejects.toThrow(/permission denied/);
+  });
+
+  it("記録を直接読み書きして制限を外すことはできない", async () => {
+    await actAs("authenticated", ALICE);
+    await claim((await importSales()).result_id);
+    await expect(count("analysis_runs")).rejects.toThrow(/permission denied/);
+    await expect(db.exec("delete from public.analysis_runs")).rejects.toThrow(/permission denied/);
   });
 });

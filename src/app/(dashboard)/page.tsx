@@ -2,13 +2,17 @@ import { AnalysisPanel } from "@/components/analysis-panel";
 import { CategoryChart, TrendChart } from "@/components/charts";
 import { KpiCard } from "@/components/kpi-card";
 import { MonthSelect } from "@/components/month-select";
-import { ANALYSIS_PROVIDER } from "@/lib/analysis/generate";
+import { findConcerns } from "@/lib/analysis/checks";
+import { getAnalysisConfig } from "@/lib/analysis/config";
 import { buildAnalysisInput } from "@/lib/analysis/input";
 import { keyFigures } from "@/lib/analysis/key-figures";
 import { requireSession } from "@/lib/auth/session";
 import { isUploadId } from "@/lib/data/types";
 import { monthLabel, rate, signed, yen } from "@/lib/format";
 import { ALL_PERIOD, buildDashboard } from "@/lib/kpi/aggregate";
+
+/** Server Action（AI分析）の実行時間の上限（秒）。APIのタイムアウト45秒より長くする。 */
+export const maxDuration = 60;
 
 export default async function DashboardPage({ searchParams }: PageProps<"/">) {
   const { repository, userId } = await requireSession();
@@ -28,14 +32,16 @@ export default async function DashboardPage({ searchParams }: PageProps<"/">) {
     );
   }
   // 分析コメントは月次報告用のため、全期間の表示では扱わない。
+  const { provider } = getAnalysisConfig();
   const report =
-    data.month === ALL_PERIOD
+    data.month === ALL_PERIOD || provider === null
       ? null
       : await repository.findReport({
           uploadId: upload.id,
           month: data.month,
-          provider: ANALYSIS_PROVIDER,
+          provider,
         });
+  const input = buildAnalysisInput(data);
   const { current, change, total } = data;
   const isAll = data.month === ALL_PERIOD;
   const isFirstMonth = !isAll && data.previous === null;
@@ -180,8 +186,10 @@ export default async function DashboardPage({ searchParams }: PageProps<"/">) {
           key={`${upload.id}-${data.month}`}
           uploadId={upload.id}
           month={data.month}
-          figures={keyFigures(buildAnalysisInput(data))}
+          figures={keyFigures(input)}
+          provider={provider}
           report={report}
+          warnings={report ? findConcerns(JSON.stringify(report), input) : []}
           canGenerate={upload.userId === userId}
         />
       )}

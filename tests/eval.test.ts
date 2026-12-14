@@ -3,13 +3,12 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import Anthropic from "@anthropic-ai/sdk";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { checkActions, checkConsistency } from "@/lib/analysis/checks";
 import { buildAnalysisInput } from "@/lib/analysis/input";
 import { generateMockReport } from "@/lib/analysis/mock";
 import { buildDashboard } from "@/lib/kpi/aggregate";
 import {
   buildRequest,
-  checkActions,
-  checkConsistency,
   checkReport,
   decide,
   maxCost,

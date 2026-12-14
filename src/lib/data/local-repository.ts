@@ -2,12 +2,27 @@ import { randomUUID } from "node:crypto";
 import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import path from "node:path";
 import type { SaleRow } from "@/lib/csv/types";
-import type { ReportKey, SalesRepository, StoredReport, Upload } from "./types";
+import {
+  ANALYSIS_LIMITS,
+  type ReportKey,
+  type SalesRepository,
+  type StoredReport,
+  type Upload,
+} from "./types";
 
 type Store = {
   uploads: (Upload & { contentHash: string; rows: SaleRow[] })[];
   reports: (ReportKey & { report: StoredReport })[];
+  runs?: (ReportKey & { startedAt: number })[];
 };
+
+// 読み込みから保存までを1件ずつ行い、同時の書き込みで記録が失われないようにする。
+let writing: Promise<unknown> = Promise.resolve();
+function exclusive<T>(task: () => Promise<T>): Promise<T> {
+  const result = writing.then(task);
+  writing = result.catch(() => {});
+  return result;
+}
 
 /** ローカル確認専用の保存先。1ファイルのJSONに保存する。 */
 export function createLocalRepository(directory: string, userId: string): SalesRepository {
@@ -41,7 +56,7 @@ export function createLocalRepository(directory: string, userId: string): SalesR
       const { uploads } = await load();
       return uploads.find((item) => item.id === upload.id)?.rows ?? [];
     },
-    async importSales({ filename, contentHash, skippedCount, rows }) {
+    importSales: ({ filename, contentHash, skippedCount, rows }) => exclusive(async () => {
       const store = await load();
       const existing = store.uploads.find((item) => item.contentHash === contentHash);
       if (existing) return { uploadId: existing.id, created: false };
@@ -58,12 +73,26 @@ export function createLocalRepository(directory: string, userId: string): SalesR
       });
       await save(store);
       return { uploadId: id, created: true };
-    },
+    }),
     async findReport(key) {
       const { reports } = await load();
       return reports.find((item) => sameKey(item, key))?.report ?? null;
     },
-    async saveReport(key, report) {
+    claimAnalysis: (key) => exclusive(async () => {
+      const store = await load();
+      const runs = (store.runs ??= []);
+      const now = Date.now();
+      const same = runs.filter((item) => sameKey(item, key));
+      if (same.some((item) => item.startedAt > now - ANALYSIS_LIMITS.cooldownMs)) return "busy";
+      const today = runs.filter((item) => item.startedAt > now - 24 * 60 * 60_000);
+      if (same.length >= ANALYSIS_LIMITS.perMonthlyReport || today.length >= ANALYSIS_LIMITS.perDay) {
+        return "limit";
+      }
+      runs.push({ ...key, startedAt: now });
+      await save(store);
+      return "claimed";
+    }),
+    saveReport: (key, report) => exclusive(async () => {
       const store = await load();
       if (store.reports.some((item) => sameKey(item, key))) return;
       store.reports.push({
@@ -71,6 +100,6 @@ export function createLocalRepository(directory: string, userId: string): SalesR
         report: { ...report, provider: key.provider, generatedAt: new Date().toISOString() },
       });
       await save(store);
-    },
+    }),
   };
 }

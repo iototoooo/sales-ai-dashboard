@@ -98,6 +98,17 @@ export function createSupabaseRepository(client: SupabaseClient): SalesRepositor
       return { ...report, provider, generatedAt: String(data.generated_at) };
     },
 
+    async claimAnalysis({ uploadId, month, provider }) {
+      const { data, error } = await client.rpc("claim_analysis", {
+        p_upload_id: uploadId,
+        p_month: month,
+        p_provider: provider,
+      });
+      // 記録できないときは送信させない。
+      if (error) throw new Error(`分析の開始を記録できません: ${error.message}`);
+      return z.enum(["claimed", "busy", "limit"]).parse(data);
+    },
+
     async saveReport({ uploadId, month, provider }, report) {
       const { error } = await client.from("reports").insert({
         upload_id: uploadId,

@@ -1,9 +1,8 @@
 import { createHash } from "node:crypto";
 import type Anthropic from "@anthropic-ai/sdk";
-import { zodOutputFormat } from "@anthropic-ai/sdk/helpers/zod";
+import { checkSigns, type Check } from "@/lib/analysis/checks";
 import type { AnalysisInput } from "@/lib/analysis/input";
-import { ANALYSIS_SYSTEM_PROMPT, buildUserPrompt } from "@/lib/analysis/prompt";
-import { reportSchema } from "@/lib/analysis/report";
+import { CLAUDE_SETTINGS, createRequest } from "@/lib/analysis/request";
 
 /** 評価全体（再実行や別モデルも含む累計）の上限 */
 export const BUDGET_USD = 0.1;
@@ -11,23 +10,15 @@ export const BUDGET_USD = 0.1;
 // 料金は100万トークンあたりのUSD。2026-12-13に公式の料金ページで確認。
 // https://platform.claude.com/docs/en/about-claude/pricing
 export const MODELS = {
-  "claude-haiku-5-5": { input: 0.1, output: 0.5, effort: "medium", maxTokens: 8192 },
+  "claude-haiku-5-5": { input: 0.1, output: 0.5, ...CLAUDE_SETTINGS },
   "claude-sonnet-5-5": { input: 2, output: 10, effort: "low", maxTokens: 4096 },
 } as const;
 export type ModelId = keyof typeof MODELS;
 
 export const isModelId = (value: string): value is ModelId => Object.hasOwn(MODELS, value);
 
-export function buildRequest(model: ModelId, input: AnalysisInput) {
-  const { effort, maxTokens } = MODELS[model];
-  return {
-    model,
-    max_tokens: maxTokens,
-    system: ANALYSIS_SYSTEM_PROMPT,
-    messages: [{ role: "user", content: buildUserPrompt(input) }],
-    output_config: { effort, format: zodOutputFormat(reportSchema) },
-  } satisfies Anthropic.MessageCreateParamsNonStreaming;
-}
+export const buildRequest = (model: ModelId, input: AnalysisInput) =>
+  createRequest(model, MODELS[model], input);
 export type EvalRequest = ReturnType<typeof buildRequest>;
 
 /** 同じ内容のリクエストを見分けるためのキー */
@@ -112,23 +103,15 @@ export function decide(request: EvalRequest, records: EvalRecord[], rerun: boole
   return { action: "run" };
 }
 
-export type Check = { name: string; passed: boolean };
-
 /** 機械的に判定できる観点。文章の妥当性は結果ファイルの確認欄で人が判断する。 */
 export function checkReport(raw: string, input: AnalysisInput, error: string | null): Check[] {
   const text = raw.normalize("NFKC");
-  const known = JSON.stringify(input).normalize("NFKC");
   const driver = [...input.カテゴリ別売上].sort(
     (a, b) => yenValue(b.前月差) - yenValue(a.前月差),
   )[0];
-  // 符号付きの割合は、向きも含めて集計データと一致する必要がある。
-  const signed = text.match(/[+\-−][\d,.]+(?:%|pt)/g) ?? [];
   return [
     { name: "JSON形式と必須項目が正しく、集計にない数値を含まない", passed: error === null },
-    {
-      name: "増減の符号が集計データと一致する",
-      passed: signed.every((figure) => known.includes(figure.replace("−", "-"))),
-    },
+    checkSigns(raw, input),
     mention("売上", [input.売上.当月]),
     mention("売上の前月比", [input.売上.前月比]),
     mention("粗利", [input.粗利.当月]),
@@ -148,123 +131,6 @@ export function checkReport(raw: string, input: AnalysisInput, error: string | n
     };
   }
 }
-
-/**
- * 数値は正しくても意味が逆、という誤りを探す簡易検査。
- * 文の形に頼るため見落としや誤検知がある。正確性の保証ではなく、人の確認を補助するもの。
- */
-export function checkConsistency(raw: string, input: AnalysisInput): Check[] {
-  const rows = input.カテゴリ別売上;
-  const top = input.売上構成比が最大のカテゴリ.カテゴリ;
-  const names = new RegExp(
-    rows
-      .map((row) => row.カテゴリ.normalize("NFKC"))
-      .sort((a, b) => b.length - a.length)
-      .map((name) => name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"))
-      .join("|") || "(?!)",
-    "g",
-  );
-  const sentences = raw.normalize("NFKC").split(/[。\n"]/);
-
-  /** 文中の位置から見て、直前に出てきたカテゴリ。「X以外」「Xを除く」は除外として扱う。 */
-  const before = (sentence: string, index: number) => {
-    const found = [...sentence.slice(0, index).matchAll(names)].at(-1);
-    if (!found) return null;
-    const rest = sentence.slice(found.index + found[0].length);
-    return { name: found[0], excluded: /^(?:以外|を除|のほか|の他)/.test(rest) };
-  };
-
-  const dependency = sentences.every((sentence) =>
-    [...sentence.matchAll(/依存|偏り|偏って/g)].every((match) => {
-      const target =
-        before(sentence, match.index) ??
-        // 「依存度が高いのはX」のように、後ろで名指しする形
-        { name: sentence.slice(match.index).match(names)?.[0] ?? "", excluded: false };
-      const isTop = top.includes(target.name) && !target.excluded;
-      const low = /^(?:依存)?度?[はがも](?:比較的|相対的に)?低い/.test(sentence.slice(match.index));
-      return low ? target.name !== "" && !isTop : isTop;
-    }),
-  );
-
-  const largest = sentences
-    .filter((sentence) => /構成比/.test(sentence) && /最大|最も(?:高|大き)|首位/.test(sentence))
-    .every((sentence) => top.includes(sentence.match(names)?.[0] ?? ""));
-
-  // カテゴリ固有の数値が、別のカテゴリの説明に使われていないか。
-  const attribution = sentences.every((sentence) =>
-    [...sentence.matchAll(/¥?[\d,]+(?:\.\d+)?(?:円|%)?/g)].every((match) => {
-      const figure = plain(match[0]);
-      const owners = rows.filter((row) =>
-        [row.売上, row.構成比, row.前月差, row.前月比].some((value) => plain(value) === figure),
-      );
-      const subject = before(sentence, match.index);
-      if (!/[¥円%]/.test(match[0]) || owners.length === 0 || !subject || subject.excluded) return true;
-      return owners.some((row) => row.カテゴリ.normalize("NFKC") === subject.name);
-    }),
-  );
-
-  const change = input.売上増減の内訳;
-  const offset =
-    typeof change !== "string" &&
-    change.増加したカテゴリ.length > 0 &&
-    change.減少したカテゴリ.length > 0;
-  const explained =
-    !offset ||
-    (sentences.some(
-      (sentence) =>
-        /減|下回|落ち込|マイナス|相殺/.test(sentence) &&
-        (/他の?カテゴリ|ほかのカテゴリ|以外/.test(sentence) ||
-          change.減少したカテゴリ.some((name) => sentence.includes(name.normalize("NFKC")))),
-    ) &&
-      !sentences.some((sentence) => /増加[^、]*(?:大半|大部分|ほとんど)/.test(sentence)));
-
-  return [
-    { name: "依存度の説明が、構成比が最大のカテゴリを指している", passed: dependency },
-    { name: "構成比が最大のカテゴリを取り違えていない", passed: largest },
-    { name: "カテゴリ固有の数値を、別のカテゴリの説明に使っていない", passed: attribution },
-    { name: "増加と減少のカテゴリがあるとき、減少にも触れ、増加の寄与を過小に書いていない", passed: explained },
-  ];
-}
-
-/** 提案の簡易検査。商品名だけの提案や言い換えは見落とすため、採否は人が判断する。 */
-export function checkActions(raw: string, input: AnalysisInput): Check[] {
-  let actions: { priority: string; action: string }[] = [];
-  try {
-    const report = reportSchema.safeParse(JSON.parse(raw));
-    if (report.success) actions = report.data.actions;
-  } catch {
-    // 読み取れない応答は、下で不合格にする。
-  }
-  const top = input.売上構成比が最大のカテゴリ.カテゴリ;
-  const others = input.カテゴリ別売上.map((row) => row.カテゴリ).filter((name) => !top.includes(name));
-  const mentions = (text: string, names: string[]) => names.some((name) => text.includes(name));
-
-  const concentrates = actions.some(
-    ({ priority, action }) =>
-      priority === "high" &&
-      others.length > 0 &&
-      mentions(action, top) &&
-      !mentions(action, others) &&
-      !/他の?カテゴリ|ほかのカテゴリ|以外/.test(action) &&
-      /提案|訴求|メール|販促|広告|キャンペーン|クーポン|露出|拡販|特集/.test(action),
-  );
-  const promises = actions.some(({ action }) =>
-    /必ず|確実に|(?:向上|増加|改善|拡大|回復)(?:します|させます|する(?!か|よう|ため|こと)|が見込|が期待|につなが)/.test(
-      action,
-    ),
-  );
-  return [
-    {
-      name: "最優先の提案が、構成比が最大のカテゴリだけの販促になっていない",
-      passed: actions.length > 0 && !concentrates,
-    },
-    { name: "提案が効果を断定していない", passed: actions.length > 0 && !promises },
-  ];
-}
-
-/** 「+¥8,100」「8,100円」を同じ形にそろえる。 */
-const plain = (value: string) =>
-  value.normalize("NFKC").replace(/[+\-,¥円]/g, "") + (/[¥円]/.test(value) ? "円" : "");
 
 const yenValue = (value: string) => Number(value.replace(/[^\d-]/g, "")) || 0;
 /** 「¥8,100」と「8,100円」のどちらの表記でも見つける。 */

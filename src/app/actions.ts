@@ -1,9 +1,12 @@
 "use server";
 
 import { revalidatePath } from "next/cache";
-import { ANALYSIS_PROVIDER, generateReport } from "@/lib/analysis/generate";
+import { generateClaudeReport } from "@/lib/analysis/claude";
+import { getAnalysisConfig } from "@/lib/analysis/config";
+import { generateReport } from "@/lib/analysis/generate";
 import { buildAnalysisInput } from "@/lib/analysis/input";
 import { AnalysisError } from "@/lib/analysis/report";
+import { isTooLarge } from "@/lib/analysis/request";
 import { getSession } from "@/lib/auth/session";
 import { MAX_CSV_BYTES, parseSalesCsv } from "@/lib/csv/parser";
 import type { SkippedRow } from "@/lib/csv/types";
@@ -23,6 +26,11 @@ export type UploadResult =
     };
 
 const LOGIN_REQUIRED = "ログインの有効期限が切れました。再度ログインしてください。";
+
+const CLAIM_REFUSED = {
+  busy: "この月の分析は実行中か、直前に実行されています。2分ほど待ってから画面を更新してください。",
+  limit: "分析の実行回数が上限に達しました。費用を抑えるため、これ以上は実行できません。管理者に連絡してください。",
+};
 
 export async function uploadCsv(formData: FormData): Promise<UploadResult> {
   try {
@@ -88,9 +96,26 @@ export async function analyzeMonth(
       return { error: "対象月のデータがありません。" };
     }
 
-    const key = { uploadId: upload.id, month, provider: ANALYSIS_PROVIDER };
+    const config = getAnalysisConfig();
+    if (config.provider === null) {
+      return { error: "AI分析の設定が完了していないため利用できません。管理者に連絡してください。" };
+    }
+
+    const key = { uploadId: upload.id, month, provider: config.provider };
     if (!(await repository.findReport(key))) {
-      await repository.saveReport(key, await generateReport(buildAnalysisInput(dashboard)));
+      const input = buildAnalysisInput(dashboard);
+      if (config.provider === "mock") {
+        await repository.saveReport(key, await generateReport(input));
+      } else {
+        if (isTooLarge(input)) {
+          return { error: "カテゴリの数が多すぎるため分析できません。CSVのカテゴリを整理してください。" };
+        }
+        const claim = await repository.claimAnalysis(key);
+        if (claim !== "claimed") return { error: CLAIM_REFUSED[claim] };
+        const { apiKey } = config;
+        const report = await generateReport(input, (data) => generateClaudeReport(data, apiKey));
+        await repository.saveReport(key, report);
+      }
     }
     revalidatePath("/", "layout");
     return { error: null };

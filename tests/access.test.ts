@@ -20,6 +20,7 @@ const repository = {
   listRows: vi.fn(),
   importSales: vi.fn(),
   findReport: vi.fn(),
+  claimAnalysis: vi.fn(),
   saveReport: vi.fn(),
 };
 function csvForm(text = csvText, name = "a.csv") {

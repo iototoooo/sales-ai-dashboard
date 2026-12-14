@@ -2,6 +2,7 @@ import { mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { parseArgs } from "node:util";
 import Anthropic from "@anthropic-ai/sdk";
+import { checkActions, checkConsistency } from "@/lib/analysis/checks";
 import { buildAnalysisInput, type AnalysisInput } from "@/lib/analysis/input";
 import { parseReport } from "@/lib/analysis/report";
 import { parseSalesCsv } from "@/lib/csv/parser";
@@ -10,8 +11,6 @@ import {
   actualCost,
   BUDGET_USD,
   buildRequest,
-  checkActions,
-  checkConsistency,
   checkReport,
   decide,
   estimate,
