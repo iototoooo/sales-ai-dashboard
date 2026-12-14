@@ -64,7 +64,7 @@ describe("順位の変化", () => {
 });
 
 describe("季節性", () => {
-  const linen = "乙分類のリネンブラウスとのコーディネートを案内する。";
+  const linen = "乙分類のリネンシャツとのコーディネートを案内する。";
   it("冬の施策で夏向けの素材を無条件に勧めたら見つける", () => {
     expect(concerns(withAction(linen))).toEqual([expect.stringContaining(SEASON)]);
   });
@@ -73,7 +73,7 @@ describe("季節性", () => {
     expect(concerns(withAction(linen), monthly("05"))).toEqual([]);
   });
   it("夏の施策で冬物を勧めたら見つける", () => {
-    expect(concerns(withAction("乙分類とウールコートの特集を配信する。"), monthly("06"))).toEqual([
+    expect(concerns(withAction("乙分類とウールセーターの特集を配信する。"), monthly("06"))).toEqual([
       expect.stringContaining(SEASON),
     ]);
   });

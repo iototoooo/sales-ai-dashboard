@@ -1,7 +1,11 @@
 # 売上分析ダッシュボード
 
 売上CSVを取り込み、KPI・グラフ・分析コメントを表示する社内向けダッシュボードです。
-学習課題として作成しています。AI分析は標準では**モック（定型文）**で、設定するとClaude APIを使います。
+学習課題として作成しています。
+
+- **AI分析は標準ではモック（定型文）**です。設定するとClaude APIを使います。AIの文章は、人が確認してから使う前提です。
+- **SupabaseとVercelには未接続です。** 今はローカルで動かせます。
+- **教材のCSVと正解値、実際のAIの応答は、このリポジトリに含めていません。** 自作の架空データで、主要な機能とテストを確認できます。
 
 ## 機能
 
@@ -10,7 +14,9 @@
 - 分析コメント（サマリー・注目ポイント・懸念点・アクション提案）。集計にない数値を含む応答は破棄
 - ログイン（Supabase Auth）と行単位のアクセス制御（RLS）
 
-Next.js / TypeScript / Tailwind CSS / Recharts / Supabase
+## 使用技術
+
+Next.js 16（App Router）/ React 19 / TypeScript / Tailwind CSS 4 / Recharts / Zod / Supabase（PostgreSQL・Auth）/ Claude API / Vitest / GitHub Actions
 
 ## ローカルでの起動
 
@@ -22,13 +28,19 @@ cp .env.example .env.local
 npm run dev        # http://localhost:3800
 ```
 
-動作確認には `tests/fixtures/synthetic-sales.csv`（自作の架空データ）を使えます。
+SupabaseもAPIキーも不要です。`.env.example` の設定のままで、ログインなしのローカルモードとモックの分析が動きます。
+
+1. 画面に `tests/fixtures/synthetic-sales.csv`（自作の架空データ、3ヶ月分10行）をドラッグ＆ドロップする
+2. KPI、グラフ、SKUの表を確認し、表示月を切り替える
+3. 「モックの分析を生成」を押す
+
+取り込んだデータは `.local-data/`（Git管理外）に保存されます。消すと最初の状態に戻ります。
 
 | コマンド | 内容 |
 | --- | --- |
 | `npm run type-check` | 型チェック |
 | `npm run lint` | Lint |
-| `npm test` | 自動テスト（DBのルールも組み込みのPostgreSQLで検証。外部接続なし） |
+| `npm test` | 自動テスト（DBのルールも組み込みのPostgreSQLで検証。外部接続なし）。教材データが必要なテストは自動でスキップする |
 | `npm run build` | 本番ビルド |
 
 ## 環境変数
@@ -81,7 +93,17 @@ UTF-8、カンマ区切り、1行目は見出し、3MBまで。
 - 単価の列（Lineitem price など）は売上として扱いません。
 - Shopify標準の注文CSVには原価と行ごとの売上合計がないため、上の形式に整える必要があります。
 
-KPIの計算方法は [docs/kpi-definition.md](docs/kpi-definition.md) を参照してください。
+## KPIの計算ルール
+
+| 項目 | 計算方法 |
+| --- | --- |
+| 売上 | `revenue` の合計 |
+| 粗利 | `revenue` の合計 − `cost` の合計 |
+| 前月比 | （当月 − 前月）÷ 前月。リピート率はポイント差 |
+| 月のリピート率 | 当月の購入者のうち、過去の月にも購入した人の割合 |
+| 全期間のリピート率 | 2ヶ月以上で購入した顧客 ÷ 総顧客数 |
+
+`revenue` と `cost` は行の合計額なので、`quantity` を掛けません。詳しくは [docs/kpi-definition.md](docs/kpi-definition.md) を参照してください。
 
 ## Supabaseの設定（未実施）
 
@@ -93,7 +115,11 @@ Supabaseのロールを再現して検証しています。ログインと保存
    ログインした人は全員データを閲覧できるため、有効のままだと第三者が登録して閲覧できてしまう
 3. 利用者を管理画面から追加する
 
-## AI分析コメントの扱い
+## AI分析の仕組み
+
+1. TypeScriptでKPI、カテゴリ別の増減、順位を計算する（AIには計算させない）
+2. 集計値だけをAIに渡し、決まったJSON形式で文章を受け取る
+3. 形式と数値を検証し、合格した結果だけを保存して表示する
 
 - 対象月、売上、粗利、前月比、リピート率は、AIの文章とは別に集計値から必ず表示します。
 - 文章と提案の妥当性は自動では保証できません。**人が確認してから社内報告に使ってください。**
@@ -111,7 +137,7 @@ Claude APIを使うとき（`ANALYSIS_MODE=claude`）の費用対策:
 
 ## AI分析の評価（有料API）
 
-2025年11月の教材データで、Claudeの分析品質を評価します。教材CSVがある環境でだけ動きます。
+教材データでClaudeの分析品質を評価する、開発者向けのスクリプトです。教材CSVを含めていないため、クローンしただけでは動きません。
 
 ```bash
 npm run eval:analysis                  # 確認のみ。費用の上限を表示し、APIは呼ばない
@@ -128,5 +154,5 @@ npm run eval:analysis -- --execute     # 1回だけ実行する（有料）
 ## CI/CD
 
 PRとmainへのpushで、型チェック・Lint・テスト・ビルドを実行します（`.github/workflows/ci.yml`）。
-どれかが失敗すると後続は止まります。APIキーは使わず、有料APIも呼びません。
+どれかが失敗すると後続は止まります。環境変数や教材データは不要です。APIキーは使わず、有料APIも呼びません。
 Vercelへの自動デプロイは未接続です。
