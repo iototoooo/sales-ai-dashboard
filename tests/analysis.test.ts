@@ -67,6 +67,7 @@ describe("構成比と増減の関係（計算して渡す値）", () => {
     expect(build({ 甲: 900, 乙: 100 }, { 甲: 200, 乙: 600 }).売上構成比が最大のカテゴリ).toEqual({
       カテゴリ: ["乙"],
       構成比: "75.0%",
+      前月に最大だったカテゴリ: ["甲"],
     });
     expect(build({ 甲: 1 }, { 甲: 300, 乙: 300 }).売上構成比が最大のカテゴリ.カテゴリ).toHaveLength(2);
   });
@@ -92,6 +93,14 @@ describe("構成比と増減の関係（計算して渡す値）", () => {
   it("前月がなければ、増減の関係を作らない", () => {
     const data = buildAnalysisInput(buildDashboard([sale()])!);
     expect(data.売上増減の内訳).toContain("比較できない");
+    expect(data.売上構成比が最大のカテゴリ.前月に最大だったカテゴリ).toBe("確認できない");
+  });
+
+  it("施策を行う翌月を渡す（年をまたぐ場合も含む）", () => {
+    const next = (date: string) =>
+      buildAnalysisInput(buildDashboard([sale({ order_date: date })])!).施策を行う翌月;
+    expect(next("2026-11-30")).toBe("2026年12月");
+    expect(next("2026-12-01")).toBe("2027年1月");
   });
 });
 

@@ -1,4 +1,4 @@
-import { changeRate, percent, type Dashboard } from "@/lib/kpi/aggregate";
+import { changeRate, percent, type CategorySales, type Dashboard } from "@/lib/kpi/aggregate";
 import { monthLabel, rate, signed, signedYen, yen } from "@/lib/format";
 
 /**
@@ -22,10 +22,11 @@ export function buildAnalysisInput(data: Dashboard) {
     category: item.category,
     amount: item.revenue - (previousRevenue.get(item.category) ?? 0),
   }));
-  const topRevenue = Math.max(0, ...categories.map((item) => item.revenue));
-  const top = categories.filter((item) => item.revenue > 0 && item.revenue === topRevenue);
+  const top = largest(categories);
+  const previousTop = largest(data.previousCategories);
   return {
     対象月: monthLabel(data.month),
+    施策を行う翌月: monthLabel(nextMonth(data.month)),
     比較月: previous ? monthLabel(previous.month) : "なし",
     売上: {
       当月: yen(current.revenue),
@@ -47,6 +48,8 @@ export function buildAnalysisInput(data: Dashboard) {
     売上構成比が最大のカテゴリ: {
       カテゴリ: top.map((item) => item.category),
       構成比: rate(top[0]?.share ?? null),
+      前月に最大だったカテゴリ:
+        previousTop.length > 0 ? previousTop.map((item) => item.category) : "確認できない",
     },
     売上増減の内訳: previous ? explainChange(differences) : "前月のデータがなく比較できない",
     カテゴリ別売上: categories.map((item, index) => ({
@@ -63,6 +66,17 @@ export function buildAnalysisInput(data: Dashboard) {
       売上: yen(item.revenue),
     })),
   };
+}
+
+/** 売上が最大のカテゴリ。同額なら複数を返す。 */
+function largest(categories: CategorySales[]) {
+  const max = Math.max(0, ...categories.map((item) => item.revenue));
+  return categories.filter((item) => item.revenue > 0 && item.revenue === max);
+}
+
+function nextMonth(month: string): string {
+  const [year, value] = month.split("-").map(Number);
+  return value === 12 ? `${year + 1}-01` : `${year}-${String(value + 1).padStart(2, "0")}`;
 }
 
 /** カテゴリ別の増減と全体の増減の関係。AIに推論させると誤るため、計算して文で渡す。 */

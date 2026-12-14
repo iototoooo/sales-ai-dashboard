@@ -7,7 +7,7 @@ import { reportSchema } from "./report";
 export const CLAUDE_MODEL = "claude-haiku-5-5";
 
 /** 出力の上限は思考分を含む。下の入力上限と合わせ、1回の費用を約0.005 USDに抑える。 */
-export const CLAUDE_SETTINGS = { effort: "medium", maxTokens: 8192 } as const;
+export const CLAUDE_SETTINGS = { effort: "medium", maxTokens: 7500 } as const;
 
 /** カテゴリが極端に多いCSVで費用が膨らまないよう、送信する集計データの文字数を制限する。 */
 const MAX_INPUT_CHARS = 10_000;

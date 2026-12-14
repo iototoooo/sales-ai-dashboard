@@ -58,7 +58,7 @@ describe("実行と記録", () => {
     const body = JSON.parse(String(fetch.mock.calls[0][1]?.body));
     expect(body).toMatchObject({
       model: "claude-haiku-5-5",
-      max_tokens: 8192,
+      max_tokens: 7500,
       output_config: { effort: "medium", format: { type: "json_schema" } },
     });
     expect(body.output_config.format.schema.required).toEqual([
@@ -164,7 +164,7 @@ describe("文章の矛盾の簡易検査", () => {
   );
   const good = "甲分類の増加（+800円）が他カテゴリの減少を補い、全体の増加を牽引しました。";
   const passed = (text: string) => checkConsistency(text, data).map((check) => check.passed);
-  const [DEPENDENCY, LARGEST, ATTRIBUTION, EXPLAINED] = [0, 1, 2, 3];
+  const [DEPENDENCY, LARGEST, ATTRIBUTION, EXPLAINED, RANK] = [0, 1, 2, 3, 4];
 
   it.each([
     "甲分類への依存度が高い状況です。",
@@ -175,7 +175,7 @@ describe("文章の矛盾の簡易検査", () => {
     "乙分類（-300円、-75.0%）と丙分類（-100円）は前月を下回りました。",
     "甲分類以外のカテゴリが減少し、甲分類への依存が強まりました。",
   ])("正しい説明は通す: %s", (text) => {
-    expect(passed(good + text)).toEqual([true, true, true, true]);
+    expect(passed(good + text)).toEqual([true, true, true, true, true]);
   });
 
   it.each([
@@ -188,9 +188,14 @@ describe("文章の矛盾の簡易検査", () => {
     ["数値の取り違え", ATTRIBUTION, "乙分類は構成比81.8%です。"],
     ["増加の寄与の過小評価", EXPLAINED, "甲分類が売上増加分の大半を占めています。"],
   ])("誤りを見つける: %s", (_, index, text) => {
-    const expected = [true, true, true, true];
+    const expected = [true, true, true, true, true];
     expected[index] = false;
     expect(passed(good + text)).toEqual(expected);
+  });
+
+  it("前月と最大カテゴリが違えば、「最大になった」と書いてよい", () => {
+    // この架空データでは、最大が乙分類から甲分類に変わっている。
+    expect(passed(`${good}甲分類は構成比が最大のカテゴリ（81.8%）となった。`)[RANK]).toBe(true);
   });
 
   it("他カテゴリの減少に触れていなければ不合格にする", () => {
@@ -204,11 +209,11 @@ describe("文章の矛盾の簡易検査", () => {
       concerns: ["乙分類への依存が課題です。"],
       actions: [],
     };
-    expect(passed(JSON.stringify(report))).toEqual([false, true, true, true]);
+    expect(passed(JSON.stringify(report))).toEqual([false, true, true, true, true]);
   });
 
   it("文の形に頼るため、検出できない矛盾がある（人の確認が必要）", () => {
-    expect(passed(`${good}売上は乙分類が支えています。`)).toEqual([true, true, true, true]);
+    expect(passed(`${good}売上は乙分類が支えています。`)).toEqual([true, true, true, true, true]);
   });
 });
 
@@ -232,7 +237,9 @@ describe("提案の簡易検査", () => {
         ],
       }),
       data,
-    ).map((check) => check.passed);
+    )
+      .slice(0, 2)
+      .map((check) => check.passed);
 
   it.each([
     "乙分類の売上が減少した要因を、商品別に調べる。",
@@ -275,8 +282,10 @@ describe("モックの提案", () => {
   it.each(Object.entries(cases))("%s: 依存を強めず、効果を断定せず、確認事項を書く", (month, rows) => {
     const monthly = buildAnalysisInput(buildDashboard(rows, month)!);
     const raw = generateMockReport(monthly);
-    const checks = [...checkConsistency(raw, monthly), ...checkActions(raw, monthly)];
-    expect(checks.slice(-2).map((check) => check.passed)).toEqual([true, true]);
+    const checks = checkConsistency(raw, monthly);
+    const actions = checkActions(raw, monthly);
+    expect(actions.filter((check) => !check.passed)).toEqual([]);
+    expect(checks.find((check) => check.name.includes("順位"))?.passed).toBe(true);
     for (const { action } of JSON.parse(raw).actions) expect(action).toContain("実行前に確認：");
   });
 });

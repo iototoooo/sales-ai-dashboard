@@ -58,7 +58,7 @@ export function generateMockReport(input: AnalysisInput): string {
         priority: "medium",
         action: partner
           ? `${top.カテゴリ}の商品ページに${partner.カテゴリ}の商品を関連商品として掲載し、翌月の${partner.カテゴリ}の売上で結果を確かめる。実行前に確認：購入履歴と、組み合わせとして自然な商品か。`
-          : "商品別の売上と数量を確認し、翌月の販売計画を見直す。実行前に確認：在庫。",
+          : "商品別の売上と数量を確認し、翌月の販売計画を検討する。実行前に確認：在庫。",
       },
     ],
   });

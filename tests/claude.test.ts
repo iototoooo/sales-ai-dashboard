@@ -94,7 +94,7 @@ describe("Claude APIでの分析", () => {
     const body = String(api.mock.calls[0][1]?.body);
     expect(JSON.parse(body)).toMatchObject({
       model: MODEL,
-      max_tokens: 8192,
+      max_tokens: 7500,
       system: ANALYSIS_SYSTEM_PROMPT,
       output_config: { format: { type: "json_schema" } },
     });

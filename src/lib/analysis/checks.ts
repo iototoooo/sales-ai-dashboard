@@ -50,6 +50,14 @@ export function checkConsistency(raw: string, input: AnalysisInput): Check[] {
     }),
   );
 
+  // 「トップス」を「トップ」と読み違えないようにする。
+  const claimsRise = sentences.some((sentence) =>
+    /(?:最大|最上位|首位|1位|トップ(?!ス))[^、]{0,20}?(?:[にと]なった|[にと]なり|[にへ]浮上|に躍り出)/.test(sentence),
+  );
+  const previousTop = input.売上構成比が最大のカテゴリ.前月に最大だったカテゴリ;
+  const rose =
+    typeof previousTop !== "string" && top.length > 0 && top.every((name) => !previousTop.includes(name));
+
   const largest = sentences
     .filter((sentence) => /構成比/.test(sentence) && /最大|最も(?:高|大き)|首位/.test(sentence))
     .every((sentence) => top.includes(sentence.match(names)?.[0] ?? ""));
@@ -87,8 +95,19 @@ export function checkConsistency(raw: string, input: AnalysisInput): Check[] {
     { name: "構成比が最大のカテゴリを取り違えていない", passed: largest },
     { name: "カテゴリ固有の数値を、別のカテゴリの説明に使っていない", passed: attribution },
     { name: "増加と減少のカテゴリがあるとき、減少にも触れ、増加の寄与を過小に書いていない", passed: explained },
+    { name: "前月から順位が変わっていない（または確認できない）のに、最大や首位になったと書いていない", passed: rose || !claimsRise },
   ];
 }
+
+const PROMOTION =
+  /提案|訴求|メール|販促|広告|キャンペーン|クーポン|露出|拡販|特集|案内|配信|コーディネート|勧め/;
+/** 季節がはっきりした素材や品目だけを対象にする。ここにない商品の季節は人が判断する。 */
+const OFF_SEASON = [
+  { months: [10, 11, 12, 1, 2], words: /リネン|麻|半袖|ノースリーブ|サンダル|水着/ },
+  { months: [4, 5, 6, 7, 8], words: /ダウン(?!ロード)|ウール|コート|マフラー|手袋/ },
+];
+const PAST_MEASURE =
+  /(?:提案|施策|販促|配信|メール|広告|キャンペーン|クーポン|訴求|特集|掲載|計画)[^。、]{0,6}(?:見直|継続|再開|続け)|引き続き/;
 
 /** 提案の簡易検査。商品名だけの提案や言い換えは見落とすため、採否は人が判断する。 */
 export function checkActions(raw: string, input: AnalysisInput): Check[] {
@@ -110,7 +129,23 @@ export function checkActions(raw: string, input: AnalysisInput): Check[] {
       mentions(action, top) &&
       !mentions(action, others) &&
       !/他の?カテゴリ|ほかのカテゴリ|以外/.test(action) &&
-      /提案|訴求|メール|販促|広告|キャンペーン|クーポン|露出|拡販|特集/.test(action),
+      PROMOTION.test(action),
+  );
+  const month = Number(input.施策を行う翌月.match(/(\d+)月/)?.[1]);
+  const offSeason = OFF_SEASON.find((item) => item.months.includes(month))?.words;
+  const unseasonal = actions.some(
+    ({ action }) =>
+      offSeason !== undefined &&
+      offSeason.test(action) &&
+      PROMOTION.test(action) &&
+      !/季節|時期/.test(action),
+  );
+  const assumesPast = actions.some(({ action }) =>
+    action
+      .split(/[。、]/)
+      // 「実施後に継続を判断する」は、これから行う施策の話なので除く。
+      .filter((part) => !/実施後|結果/.test(part))
+      .some((part) => PAST_MEASURE.test(part)),
   );
   const promises = actions.some(({ action }) =>
     /必ず|確実に|(?:向上|増加|改善|拡大|回復)(?:します|させます|する(?!か|よう|ため|こと)|が見込|が期待|につなが)/.test(
@@ -123,6 +158,14 @@ export function checkActions(raw: string, input: AnalysisInput): Check[] {
       passed: actions.length > 0 && !concentrates,
     },
     { name: "提案が効果を断定していない", passed: actions.length > 0 && !promises },
+    {
+      name: "季節に合わない可能性がある商品を、確認なしに勧めていない",
+      passed: actions.length > 0 && !unseasonal,
+    },
+    {
+      name: "実施したか確認できない施策を、見直す・継続するなどと書いていない",
+      passed: actions.length > 0 && !assumesPast,
+    },
   ];
 }
 
